@@ -1,0 +1,59 @@
+---
+name: ub-gates
+description: >
+  Run the ub-mode quality gates (crapper, dryer, mutator) after every code
+  change and do not call the change done until all three are green. Use when
+  the user says "gates", "run the gates", "ub gates", "quality gates", or
+  asks for a quality check after a change. Pairs with ponytail: ponytail
+  makes the smallest change, the gates prove it is sound.
+---
+
+# ub-gates
+
+After every code change, before calling the change done, run the three ub
+gates from the project root. The tools are crapper, dryer, and mutator
+(https://github.com/unclebob/crapper,
+https://github.com/unclebob/dryer,
+https://github.com/unclebob/mutator). They work on Clojure, Java, Go,
+TypeScript, Rust, and Python. If a tool is not installed, install it first:
+clone the three repos side by side (mutator needs crapper at `../crapper`),
+each creates its own `.venv` on first run, Python 3 required.
+
+```bash
+crapper --threshold 10 <changed paths>   # Gate 1: every function under CRAP 10
+dryer --threshold 0.8 <changed paths>    # Gate 2: no duplication at 0.8 or above
+mutator --scan <changed paths>           # Gate 3: list the mutation sites
+mutator <changed paths>                  # Gate 3: run them (exit 0 = all killed)
+```
+
+## The gates
+
+- **Gate 1, crapper.** CRAP = CC² × (1 − coverage)³ + CC. Pass = every
+  function under CRAP 10. Reduce a function over 10 by splitting it, by
+  testing it, or both. `crapper --no-coverage` is the complexity-only quick
+  run.
+- **Gate 2, dryer.** Structural similarity 0–1; 1.0 means identical shape.
+  Pass = no candidate at 0.8 or above in the output. dryer exits 0 even when
+  it finds candidates, so read the output. On failure, extract the shared
+  shape into one place. A candidate judged a false positive gets one line of
+  reasoning in the reply, never silent ignoring.
+- **Gate 3, mutator.** Killed = tests fail or time out. Survived = tests
+  still pass. Uncovered = no test reaches that line. Pass = mutator exits 0:
+  no survivors, no uncovered lines in changed code. A survivor means a test
+  is missing or too weak — strengthen it until it kills the mutant. Dead code
+  is deleted, not tested. Exit 2 means the baseline tests fail — fix the
+  tests first.
+
+## The rule
+
+- Run the gates after **every** change. Scope to the change with the changed
+  paths (or `--changed`); run the full tree before a release or a merge.
+- **Fail =** fix the code or the test, then rerun the failing gate from the
+  top. A red gate is never shipped, never "fixed later", never silenced by
+  excluding a file. If a gate cannot run, that is a blocker to report, not
+  a pass.
+- TDD-first is **off**. One small test after the change, for non-trivial
+  logic, is the test rule. The gates are the proof the change is sound.
+
+End the reply with the gate result: which gates ran and that all three are
+green, plus what was skipped or not checked and any risk.
