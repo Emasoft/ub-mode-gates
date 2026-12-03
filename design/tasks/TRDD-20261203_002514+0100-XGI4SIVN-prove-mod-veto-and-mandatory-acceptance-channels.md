@@ -17,6 +17,9 @@ approval-judge: user
 approval-datetime: 2026-12-03T00:25:14+0100
 blocked-by: decision:owner-chooses-handback-channel
 pre-block-column: todo
+blocker-probe: claude plugin test --plugin-dir reports_dev/ub-mode-gates/spike5
+blocker-holds-if: match:SUBAGENT_STOP
+blocker-probe-canary: match:0 fail
 ---
 
 # Prove mod veto and mandatory acceptance channels
