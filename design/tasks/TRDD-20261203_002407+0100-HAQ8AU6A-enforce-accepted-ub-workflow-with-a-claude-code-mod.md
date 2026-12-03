@@ -4,7 +4,7 @@ title: Enforce accepted UB workflow with a Claude Code mod
 column: todo
 status: tasked
 created: 2026-12-03T00:24:07+0100
-updated: 2026-12-03T17:48:37+0100
+updated: 2026-12-03T18:08:02+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -29,7 +29,8 @@ The guarantee is for a controlled client and protected destinations, not native 
 
 ## Architecture (selected)
 Mod (hooks: classic.Stop, classic.SubagentStop, classic.TaskCompleted, tool.call denial, agent.report backstop) + isolated edit transactions + broker-owned acceptance (accepted_reply / accepted_handback bound to fingerprint + receipt). First client: a local controlled launcher wrapping a documented Claude CLI/SDK host.
-- 2026-12-03 NOTE, under test and not decided: an in-session hold with no separate launcher or broker (see the STATE block of TRDD-XGI4SIVN). The architecture above stays selected until the expert result is recorded there. If the in-session hold is proven, this section, the guarantee boundary and NPT 2 (TRDD-UN00T1V6) are rescoped in one edit.
+- 2026-12-03 NOTE (closed by the DECIDED line below): an in-session hold with no separate launcher or broker (see the STATE block of TRDD-XGI4SIVN). The architecture above stays selected until the expert result is recorded there. If the in-session hold is proven, this section, the guarantee boundary and NPT 2 (TRDD-UN00T1V6) are rescoped in one edit.
+- 2026-12-03 DECIDED (agent, under the owner order; details in the STATE block of TRDD-XGI4SIVN): the separate launcher process is dropped, because a mod lifted the block cap in session (spike 8c). Acceptance by receipt stays, kept and checked by the mod. Whether a separate broker process and OS-level isolation are needed is open and stays with NPT 2 TRDD-UN00T1V6. The guarantee boundary is restated in the STATE block.
 
 ## Scope owned here
 Step 4 of the plan: wire verified mod + runner + controller into one local opt-in profile; controller checks stamps at each acceptance operation; factual closeout; fresh full-tree evidence before protected merge/release; /ub-mode enable|disable|status owner-only toggle (paused, not unenrolled) and skills/ub-mode/SKILL.md companion.
@@ -41,3 +42,7 @@ Fresh client session with no slash commands: edit source and add focused test; r
 
 - 2026-12-03T00:24:07+0100 — MANDATE issued by user (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
 - 2026-12-03 OWNER ORDER, verbatim: 'you must decide and solve all issues by yourself. don't say that something is impossible, since anthropic docs for claude code says the opposite. and even in the rare cases when there is an issue, the mods can fix those issues (just ask the mods-expert-development-agent ).' Recorded by the agent.
+
+## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-12-03
+
+- STATUS 2026-12-03: column todo; waits on NPT 1 TRDD-XGI4SIVN (open). No plugin code exists. CURRENT over the body: the separate launcher process is dropped for the headless host where the in-session hold was measured (interactive pending a probe); acceptance by receipt stays, kept and checked by the mod; a broker process and OS-level isolation are undecided and stay with NPT 2 TRDD-UN00T1V6. GUARANTEE BOUNDARY, replacing the body text about a controlled client: the guarantee is for a session with the mod enabled; it does not cover the plugin disabled by the owner, a user interrupt, or a commit from another terminal, and no out-of-session check exists yet (see the BOUNDARY line of TRDD-XGI4SIVN). The owner order of 2026-12-03 is in the approval log.
