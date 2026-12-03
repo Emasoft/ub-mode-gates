@@ -1,0 +1,27 @@
+
+# janitor: report dirs carry private data (paths, hostnames, pasted secrets)
+/reports_dev/
+# >>> ai-maestro-janitor: credential ignore rules (TRDD-V4DQJ1NV) >>>
+.env
+.env.*
+id_rsa*
+*.pem
+*.key
+# <<< ai-maestro-janitor: credential ignore rules (TRDD-V4DQJ1NV) <<<
+/*_dev/
+.venv/
+node_modules/
+.DS_Store
+*.log
+/.trashcan/
+# janitor per-session state and logs: regenerated, machine-private
+/.janitor/
+# LOCAL-scope design cards and settings: machine-private, never shared
+/.claude/local/
+.claude/settings.local.json
+# Python caches and coverage output written by the UB tools and tests
+__pycache__/
+*.pyc
+.pytest_cache/
+.coverage
+htmlcov/
