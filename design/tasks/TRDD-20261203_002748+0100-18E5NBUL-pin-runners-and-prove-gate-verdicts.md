@@ -1,10 +1,10 @@
 ---
 trdd-id: 18E5NBUL
 title: Pin runners and prove gate verdicts
-column: todo
+column: verify_assumptions
 status: tasked
 created: 2026-12-03T00:27:48+0100
-updated: 2026-12-03T00:27:48+0100
+updated: 2026-12-03T19:06:44+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -40,3 +40,4 @@ Fixtures: raw CRAP rounding to 10, failed coverage with low score, stale/forged 
 ## Approval log
 
 - 2026-12-03T00:27:48+0100 — MANDATE issued by user (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-12-03T19:06:44+0100 — column → verify_assumptions by main-agent@ub-mode-gates. Pulled after NPT 1 closed; the three tool repositories are cloned into the gitignored tools_dev folder and their pins and behaviour are being checked.
