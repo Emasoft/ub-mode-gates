@@ -17,9 +17,9 @@ approval-judge: user
 approval-datetime: 2026-12-03T00:25:14+0100
 blocked-by: decision:owner-chooses-handback-channel
 pre-block-column: todo
-blocker-probe: grep -c SubagentHandback /tmp/ubspike/s7.jsonl
-blocker-holds-if: not-match:^[1-9]
-blocker-probe-canary: match:0 fail
+blocker-probe: grep -c SubagentHandback reports_dev/ub-mode-gates/evidence/s7-subagent-block.jsonl || echo probe-could-not-run
+blocker-holds-if: not-match:^[1-9]|probe-could-not-run
+blocker-probe-canary: match:^0$
 ---
 
 # Prove mod veto and mandatory acceptance channels
