@@ -4,7 +4,7 @@ title: Prove isolated transaction and evidence ownership
 column: todo
 status: tasked
 created: 2026-12-03T00:26:33+0100
-updated: 2026-12-03T00:26:33+0100
+updated: 2026-12-03T18:22:53+0100
 current-owner: user
 created-by: user
 task-type: security
@@ -34,3 +34,7 @@ Direct edits, shell/background descendants, native agents/tools, absent or disab
 ## Approval log
 
 - 2026-12-03T00:26:33+0100 — MANDATE issued by user (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+
+## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-12-03
+
+- STATUS 2026-12-03: column todo, not started. CHANGED CONTEXT, decided on TRDD-XGI4SIVN under the owner order quoted on TRDD-HAQ8AU6A: the separate launcher process is dropped, so read controller in the body as whatever component ends up owning the receipt. This card now owns three open questions: (1) who may write a receipt and how a forged one is rejected, including whether a separate broker process and OS-level isolation are needed; (2) the out-of-session check: git hooks (reference-transaction and pre-push) that verify the receipt, installed by the owner command; (3) what is unprotected when the mod is absent or disabled. The body requirements stand until each is measured, and the rule that shell parsing is not a security boundary is kept.
