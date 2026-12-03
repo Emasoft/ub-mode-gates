@@ -4,7 +4,7 @@ title: Enforce accepted UB workflow with a Claude Code mod
 column: todo
 status: tasked
 created: 2026-12-03T00:24:07+0100
-updated: 2026-12-03T00:30:50+0100
+updated: 2026-12-03T17:48:37+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -29,6 +29,7 @@ The guarantee is for a controlled client and protected destinations, not native 
 
 ## Architecture (selected)
 Mod (hooks: classic.Stop, classic.SubagentStop, classic.TaskCompleted, tool.call denial, agent.report backstop) + isolated edit transactions + broker-owned acceptance (accepted_reply / accepted_handback bound to fingerprint + receipt). First client: a local controlled launcher wrapping a documented Claude CLI/SDK host.
+- 2026-12-03 NOTE, under test and not decided: an in-session hold with no separate launcher or broker (see the STATE block of TRDD-XGI4SIVN). The architecture above stays selected until the expert result is recorded there. If the in-session hold is proven, this section, the guarantee boundary and NPT 2 (TRDD-UN00T1V6) are rescoped in one edit.
 
 ## Scope owned here
 Step 4 of the plan: wire verified mod + runner + controller into one local opt-in profile; controller checks stamps at each acceptance operation; factual closeout; fresh full-tree evidence before protected merge/release; /ub-mode enable|disable|status owner-only toggle (paused, not unenrolled) and skills/ub-mode/SKILL.md companion.
@@ -39,3 +40,4 @@ Fresh client session with no slash commands: edit source and add focused test; r
 ## Approval log
 
 - 2026-12-03T00:24:07+0100 — MANDATE issued by user (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-12-03 OWNER ORDER, verbatim: 'you must decide and solve all issues by yourself. don't say that something is impossible, since anthropic docs for claude code says the opposite. and even in the rare cases when there is an issue, the mods can fix those issues (just ask the mods-expert-development-agent ).' Recorded by the agent.
