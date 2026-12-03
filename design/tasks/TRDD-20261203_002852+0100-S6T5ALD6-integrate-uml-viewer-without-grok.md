@@ -1,0 +1,36 @@
+---
+trdd-id: S6T5ALD6
+title: Integrate UML Viewer without Grok
+column: todo
+status: tasked
+created: 2026-12-03T00:28:52+0100
+updated: 2026-12-03T00:28:52+0100
+current-owner: user
+created-by: user
+task-type: feature
+min-approval-requirement: none
+assignee: main-agent@ub-mode-gates
+mandate: true
+mandated-by: user
+approved: true
+approval-judge: user
+approval-datetime: 2026-12-03T00:28:52+0100
+---
+
+# Integrate UML Viewer without Grok
+
+## Goal
+Fourth tool integration (not a gate): a UML Viewer path that never launches or contacts a Grok companion.
+
+## Constraints
+- Candidate pin ad6c36d964ef4dab07623ab98122d72010ecb5a6; no top-level LICENSE at that pin, so do not redistribute source. Use an independently obtained pinned checkout.
+- src/uml_viewer/main/ir_generator.clj is the candidate companion-free IR generator: authorized policy, explicit output, no overwrite. Viewer reads Crapper and Mutator snapshots, not Dryer. Bind input to the expected metrics root (upstream can pick an ancestor with .metrics/).
+- Ordinary launch starts a Grok tmux companion with --yolo --trust (Terminal via osascript on macOS). --restart attaches to an existing session. Upstream installer uses mutable master and mutates the project. Do not use those paths.
+- Prefer a verified upstream viewer-only release; otherwise an original adapter on upstream document/rendering APIs with no Grok, tmux, mailbox or Terminal side effects. Launch only on explicit request. Java 21+ and Clojure CLI required.
+
+## Exit gate
+Pin and validate license boundary, IR, metrics joins, root and GUI prerequisites. Real GUI loads the diagram immediately and never launches, attaches, wakes or kills a companion on startup, reload, interaction or close. If no bounded safe GUI path works: report headless IR only if proven, keep four-tool acceptance blocked. Viewer never affects gate verdicts.
+
+## Approval log
+
+- 2026-12-03T00:28:52+0100 — MANDATE issued by user (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
