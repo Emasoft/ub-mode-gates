@@ -1,10 +1,10 @@
 ---
 trdd-id: XGI4SIVN
 title: Prove mod veto and mandatory acceptance channels
-column: blocked
+column: todo
 status: tasked
 created: 2026-12-03T00:25:14+0100
-updated: 2026-12-03T11:41:13+0100
+updated: 2026-12-03T16:54:31+0100
 current-owner: user
 created-by: user
 task-type: spike
@@ -15,11 +15,11 @@ mandated-by: user
 approved: true
 approval-judge: user
 approval-datetime: 2026-12-03T00:25:14+0100
-blocked-by: decision:owner-chooses-handback-channel
-pre-block-column: todo
-blocker-probe: f=reports_dev/ub-mode-gates/evidence/s7-subagent-block.jsonl; [ -f "$f" ] && (grep -c SubagentHandback "$f" || true) || echo probe-could-not-run
-blocker-holds-if: not-match:^[1-9]|probe-could-not-run
-blocker-probe-canary: match:^0$
+blocked-by: []
+pre-block-column: 
+blocker-probe: 
+blocker-holds-if: 
+blocker-probe-canary: 
 ---
 
 # Prove mod veto and mandatory acceptance channels
@@ -42,9 +42,11 @@ Native and controlled paths side by side: red blocked on normal mod path; broker
 
 - 2026-12-03T00:25:14+0100 — MANDATE issued by user (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
 - 2026-12-03T08:29:06+0100 — column → blocked by user. Acceptance boundary proven PARTIAL: SubagentStop is not enforceable on CLI 2.1.335. Owner must choose the controlled worker channel before NPT 2 starts.
+- 2026-12-03T16:54:19+0100 — column → todo by user. Owner rejected the handback-channel premise; docs show SubagentStop block is capped only by CLAUDE_CODE_STOP_HOOK_BLOCK_CAP (0 disables) and SubagentHandback exists in auto mode only. Spike continues. Cleared blocked-by (--clear-blocker override).
 
 ## Spike result
 
 - 2026-12-03: PARTIAL. Proven on CLI 2.1.335 (-p, --plugin-dir): mod loads; Stop vetoes but is capped (13 calls = 1 + 12 continuations) and then the turn ends success; stop_hook_active true after a block; tool.call denies before execution (e.command at top level); interrupt yields error_during_execution, no success result; final reply is one result event. FAILED: classic.SubagentStop never fired for a general-purpose subagent and the parent got its result anyway, so unchecked handback cannot be denied via that event in this host. Evidence: reports_dev/ub-mode-gates/npt1-acceptance-spike.md (gitignored) and reports_dev/ub-mode-gates/spike2..5.
 - 2026-12-03 CORRECTED: my earlier 'SubagentStop never fires' was wrong (false negative from weak instrumentation). Re-run with one log file per event and a positive control: classic.SubagentStop fires per subagent and { block } keeps it running (19 blocked stops of one general-purpose subagent, then it returned). Docs: since v2.1.271 the report goes through the SubagentHandback tool, deniable in PreToolUse/tool.call; that call was NOT observed in these runs, so the deny path is still untested. Stop veto is capped (13 calls = 1+12 in one run, lossy counter, lower bound). Evidence: reports_dev/ub-mode-gates/npt1-acceptance-spike.md.
 - 2026-12-03 card correction: the handback (parent getting the subagent result) was still DELIVERED under an always-red SubagentStop (19 blocked stops, lower bound, n=1, writes in .catch). Docs: a subagent THAT RUNS WITH the SubagentHandback tool delivers its report through it (since v2.1.271); no such call was observed here (grep 0), so the deny path is unobserved. Owner decision options: (a) controlled worker channel (broker accepts handbacks; recommended), (b) find an eligible host where the handback can be vetoed, (c) forbid native subagents inside ub-mode.
+- 2026-12-03 SECOND CORRECTION (owner: 'impossible. look at the anthropic documentation'): the delivered handback was the documented block cap, not a leak. Docs (hooks reference, env-vars): CLAUDE_CODE_STOP_HOOK_BLOCK_CAP caps consecutive Stop AND SubagentStop blocks (default 8, counter resets on each tool call, 0 disables the cap); 19 blocks with tool calls between = cap reached. SubagentHandback is provided only in auto mode; these spikes ran in default mode, so grep 0 was expected. Consequence: native veto of a subagent handback IS possible (SubagentStop block with cap 0 set by the controlled launcher for its own child, plus tool.call deny on SubagentHandback in auto mode). The requirement 'do not raise continuation limits' conflicts with this and needs owner confirmation; the launcher sets the env var for its child only and never edits user settings. Next: spike 8 proves both paths.
