@@ -4,7 +4,7 @@ title: Prove mod veto and mandatory acceptance channels
 column: blocked
 status: tasked
 created: 2026-12-03T00:25:14+0100
-updated: 2026-12-03T09:45:35+0100
+updated: 2026-12-03T11:41:13+0100
 current-owner: user
 created-by: user
 task-type: spike
@@ -17,7 +17,7 @@ approval-judge: user
 approval-datetime: 2026-12-03T00:25:14+0100
 blocked-by: decision:owner-chooses-handback-channel
 pre-block-column: todo
-blocker-probe: grep -c SubagentHandback reports_dev/ub-mode-gates/evidence/s7-subagent-block.jsonl || echo probe-could-not-run
+blocker-probe: f=reports_dev/ub-mode-gates/evidence/s7-subagent-block.jsonl; [ -f "$f" ] && (grep -c SubagentHandback "$f" || true) || echo probe-could-not-run
 blocker-holds-if: not-match:^[1-9]|probe-could-not-run
 blocker-probe-canary: match:^0$
 ---
@@ -47,3 +47,4 @@ Native and controlled paths side by side: red blocked on normal mod path; broker
 
 - 2026-12-03: PARTIAL. Proven on CLI 2.1.335 (-p, --plugin-dir): mod loads; Stop vetoes but is capped (13 calls = 1 + 12 continuations) and then the turn ends success; stop_hook_active true after a block; tool.call denies before execution (e.command at top level); interrupt yields error_during_execution, no success result; final reply is one result event. FAILED: classic.SubagentStop never fired for a general-purpose subagent and the parent got its result anyway, so unchecked handback cannot be denied via that event in this host. Evidence: reports_dev/ub-mode-gates/npt1-acceptance-spike.md (gitignored) and reports_dev/ub-mode-gates/spike2..5.
 - 2026-12-03 CORRECTED: my earlier 'SubagentStop never fires' was wrong (false negative from weak instrumentation). Re-run with one log file per event and a positive control: classic.SubagentStop fires per subagent and { block } keeps it running (19 blocked stops of one general-purpose subagent, then it returned). Docs: since v2.1.271 the report goes through the SubagentHandback tool, deniable in PreToolUse/tool.call; that call was NOT observed in these runs, so the deny path is still untested. Stop veto is capped (13 calls = 1+12 in one run, lossy counter, lower bound). Evidence: reports_dev/ub-mode-gates/npt1-acceptance-spike.md.
+- 2026-12-03 card correction: the handback (parent getting the subagent result) was still DELIVERED under an always-red SubagentStop (19 blocked stops, lower bound, n=1, writes in .catch). Docs: a subagent THAT RUNS WITH the SubagentHandback tool delivers its report through it (since v2.1.271); no such call was observed here (grep 0), so the deny path is unobserved. Owner decision options: (a) controlled worker channel (broker accepts handbacks; recommended), (b) find an eligible host where the handback can be vetoed, (c) forbid native subagents inside ub-mode.
