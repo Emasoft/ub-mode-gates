@@ -1,10 +1,10 @@
 ---
 trdd-id: XGI4SIVN
 title: Prove mod veto and mandatory acceptance channels
-column: todo
+column: blocked
 status: tasked
 created: 2026-12-03T00:25:14+0100
-updated: 2026-12-03T00:25:14+0100
+updated: 2026-12-03T08:29:06+0100
 current-owner: user
 created-by: user
 task-type: spike
@@ -15,6 +15,8 @@ mandated-by: user
 approved: true
 approval-judge: user
 approval-datetime: 2026-12-03T00:25:14+0100
+blocked-by: decision:owner-chooses-handback-channel
+pre-block-column: todo
 ---
 
 # Prove mod veto and mandatory acceptance channels
@@ -36,3 +38,8 @@ Native and controlled paths side by side: red blocked on normal mod path; broker
 ## Approval log
 
 - 2026-12-03T00:25:14+0100 — MANDATE issued by user (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-12-03T08:29:06+0100 — column → blocked by user. Acceptance boundary proven PARTIAL: SubagentStop is not enforceable on CLI 2.1.335. Owner must choose the controlled worker channel before NPT 2 starts.
+
+## Spike result
+
+- 2026-12-03: PARTIAL. Proven on CLI 2.1.335 (-p, --plugin-dir): mod loads; Stop vetoes but is capped (13 calls = 1 + 12 continuations) and then the turn ends success; stop_hook_active true after a block; tool.call denies before execution (e.command at top level); interrupt yields error_during_execution, no success result; final reply is one result event. FAILED: classic.SubagentStop never fired for a general-purpose subagent and the parent got its result anyway, so unchecked handback cannot be denied via that event in this host. Evidence: reports_dev/ub-mode-gates/npt1-acceptance-spike.md (gitignored) and reports_dev/ub-mode-gates/spike2..5.
