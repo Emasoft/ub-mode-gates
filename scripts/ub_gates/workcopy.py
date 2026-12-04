@@ -1,6 +1,7 @@
 """Work copy of a project for the UB gates: pure decisions over collected facts, and the actions on a copy."""
 
 import os
+import posixpath
 import shutil
 import signal
 import stat
@@ -22,7 +23,7 @@ REMOVED_MARKERS = ("/.metrics/", "/target/coverage/", "/target/mutation-workers/
 COPYABLE = ("file", "link")
 UNSAFE_REASON = "path is absolute or has a part .."
 KIND_REASONS = {
-    "outlink": "link whose target leaves the project root",
+    "outlink": "link whose text is absolute or whose target leaves the project root",
     "other": "not a regular file or a link",
 }
 UNKNOWN_KIND = "unknown entry kind"
@@ -104,9 +105,16 @@ def plan(entries, limits):
     return buckets
 
 
+def _escapes(relative, target):
+    """True when the text of a link is absolute or leads out of the root by its own words."""
+    return _unsafe(posixpath.normpath(posixpath.join(posixpath.dirname(relative), target)))
+
+
 def _link_kind(root, relative):
-    """A link is an outlink when its existing target resolves outside the root; a missing target is a link."""
+    """outlink for a link text that escapes or a target that resolves outside the root; a missing target is a link."""
     path = root / relative
+    if _escapes(relative, os.readlink(path)):
+        return "outlink"
     if not path.exists():
         return "link"
     return "link" if path.resolve().is_relative_to(root.resolve()) else "outlink"

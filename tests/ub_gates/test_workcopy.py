@@ -29,7 +29,7 @@ ENTRIES = [
     ("u", "weird", 100),
 ]
 REASONS = [
-    "o: link whose target leaves the project root",
+    "o: link whose text is absolute or whose target leaves the project root",
     "d: not a regular file or a link",
     "../x: path is absolute or has a part ..",
     "/abs: path is absolute or has a part ..",
@@ -211,7 +211,7 @@ def test_removed_marks_tool_output(path, expected):
     [
         (("a", "file", 1), None),
         (("l", "link", 1), None),
-        (("o", "outlink", 1), "o: link whose target leaves the project root"),
+        (("o", "outlink", 1), "o: link whose text is absolute or whose target leaves the project root"),
         (("d", "other", 1), "d: not a regular file or a link"),
         (("u", "weird", 1), "u: unknown entry kind"),
         (("/abs", "other", 1), "/abs: path is absolute or has a part .."),
@@ -228,8 +228,14 @@ def test_reason(entry, expected):
         (("a", "file", 1), ("copy", "a")),
         (("l", "link", 1), ("copy", "l")),
         ((".metrics/a", "file", 1), ("removed", ".metrics/a")),
-        (("o", "outlink", 1), ("reasons", "o: link whose target leaves the project root")),
-        ((".metrics/a", "outlink", 1), ("reasons", ".metrics/a: link whose target leaves the project root")),
+        (
+            ("o", "outlink", 1),
+            ("reasons", "o: link whose text is absolute or whose target leaves the project root"),
+        ),
+        (
+            (".metrics/a", "outlink", 1),
+            ("reasons", ".metrics/a: link whose text is absolute or whose target leaves the project root"),
+        ),
     ],
 )
 def test_verdict(entry, expected):
@@ -288,15 +294,47 @@ def test_entry_of_a_file_a_directory_and_a_missing_path(tmp_path):
     assert workcopy._entry(root, "gone") is None
 
 
+@pytest.mark.parametrize(
+    "relative, target, expected",
+    [
+        ("l", "f", False),
+        ("sub/l", "../f", False),
+        ("sub/l", "x/../../f", False),
+        ("l", "../f", True),
+        ("sub/l", "../../f", True),
+        ("l", "/abs/f", True),
+        ("sub/l", "..x", False),
+        ("l", ".", False),
+    ],
+)
+def test_escapes_is_an_absolute_text_or_a_text_that_climbs_out(relative, target, expected):
+    assert workcopy._escapes(relative, target) is expected
+
+
 def test_links_inside_the_root_and_broken_links_are_links(tmp_path):
     root = _root(tmp_path)
     os.symlink("f", root / "rel")
-    os.symlink(str(root / "f"), root / "abs")
     os.symlink(".", root / "self")
-    os.symlink(str(tmp_path / "gone"), root / "dangling")
-    for name in ("rel", "abs", "self", "dangling"):
+    os.symlink("nowhere", root / "dangling")
+    for name in ("rel", "self", "dangling"):
         assert workcopy._entry(root, name)[:2] == (name, "link")
     assert workcopy._entry(root, "rel")[2] == len("f")
+
+
+def test_a_link_with_absolute_text_or_a_climbing_text_is_an_outlink_also_when_broken(tmp_path):
+    root = _root(tmp_path)
+    os.symlink(str(root / "f"), root / "abs")
+    os.symlink(str(tmp_path / "gone"), root / "gone_abs")
+    os.symlink("../gone", root / "up")
+    for name in ("abs", "gone_abs", "up"):
+        assert workcopy._entry(root, name)[:2] == (name, "outlink")
+
+
+def test_a_link_with_a_text_inside_to_a_link_that_resolves_outside_is_an_outlink(tmp_path):
+    root = _root(tmp_path)
+    os.symlink("f2", root / "hop")
+    os.symlink(str(tmp_path), root / "f2")
+    assert workcopy._link_kind(root, "hop") == "outlink"
 
 
 def test_a_link_to_an_existing_target_outside_the_root_is_an_outlink(tmp_path):
