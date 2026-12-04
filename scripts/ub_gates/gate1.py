@@ -136,7 +136,7 @@ def _count_text(counts: tuple[int, int] | None) -> str:
 
 def _complexity_hit(rows: list[dict], mates: list[tuple[str, dict]]) -> bool:
     """True when the complexities of the entry rows differ, as a sorted list, from those of the mates."""
-    # compared as a group: a property getter and its setter share namespace and name and may differ in complexity
+    # compared as a group: by crapper languages/python.py (not observed in a run) a property getter and its setter share namespace and name
     return sorted(row["complexity"] for row in rows) != sorted(fn["complexity"] for _, fn in mates)
 
 
@@ -150,8 +150,10 @@ def _stored_hit(ctx: _Ctx, rows: list[dict], mates: list[tuple[str, dict]]) -> b
 def _hit_reasons(ctx: _Ctx, file: str, fn: dict, rows: list[dict], mates: list[tuple[str, dict]]) -> list[str]:
     """Return one reason per failed consistency check of a function."""
     name = fn["name"]
+    # own statement: a comparison inside the tuple below gets no coverage line of its own
+    count_hit = len(rows) != len(mates)
     checks = (
-        (len(rows) != len(mates), "entry count differs"),
+        (count_hit, "entry count differs"),
         (_complexity_hit(rows, mates), "complexity differs"),
         (_stored_hit(ctx, rows, mates), "stored coverage differs"),
     )
