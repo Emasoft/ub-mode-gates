@@ -1,0 +1,287 @@
+"""Preflight of the UB gates adapter: a pure decision over collected facts, and its collectors."""
+
+import hashlib
+import json
+import os
+import subprocess
+from itertools import chain
+
+# The tool commits the adapter was proven against; a clone at any other commit is not the tool.
+PINS = {
+    "crapper": "fdd0c01387e4211c74b23c2cdd11c06d90883838",
+    "dryer": "ad371d460854b937039410d2c3889a4da94a753a",
+    "mutator": "264dc965fa79b60942018143e7e323b517635a69",
+}
+TOOL_NAMES = tuple(PINS)
+PROJECT_MODULES = ("coverage", "pytest")
+TIMEOUT = 60
+# No identity, hook or signing setting of the user or the machine may reach a git call.
+GIT_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+GRAMMAR_DIR = "grammar-home"
+GRAMMAR_LOCK = "lock/grammar.lock.json"
+TOOL_PYTHON = "envs/ub/bin/python"
+INTERPRETERS = (".venv/bin/python", "venv/bin/python")
+MARKER_FILES = ("pytest.ini", "conftest.py")
+SETTINGS_FILES = ("pyproject.toml", "setup.cfg", "tox.ini")
+PARSE_CODE = "import ast, sys; ast.parse(open(sys.argv[1], \"rb\").read())"
+# Union of the skip folders of crapper and dryer at their pins: a file under one of them is never scanned.
+SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        ".idea",
+        ".venv",
+        "venv",
+        "node_modules",
+        "vendor",
+        "target",
+        "dist",
+        "build",
+        "out",
+        "coverage",
+        ".metrics",
+        "testdata",
+        "__pycache__",
+        ".clj-kondo",
+        ".build",
+        ".swiftpm",
+        "DerivedData",
+    }
+)
+
+POLICY_REASON = "policy: tests are not allowed to run here"
+GRAMMAR_EMPTY_REASON = "grammar: no expected hashes are recorded"
+GRAMMAR_MISMATCH = "grammar: {} is missing or differs from its recorded sha256"
+INTERPRETER_REASON = "project: no .venv/bin/python or venv/bin/python"
+PYTEST_REASON = "project: not a pytest project"
+
+
+def _when(failed, message):
+    """One reason when the fact failed, none otherwise."""
+    return [message] if failed else []
+
+
+def _tool_reasons(name, tool):
+    """Reasons for one tool; a fact that is missing counts as failed."""
+    return [
+        *_when(not tool.get("imports"), f"{name}: module does not import with the tool interpreter"),
+        *_when(tool.get("head") != PINS[name], f"{name}: clone head is not the pinned commit {PINS[name]}"),
+        *_when(tool.get("dirty", True), f"{name}: clone is dirty or its state cannot be read"),
+    ]
+
+
+def _tools_reasons(tools):
+    return [reason for name in TOOL_NAMES for reason in _tool_reasons(name, tools.get(name, {}))]
+
+
+def _grammar_reasons(grammar):
+    """Every expected file needs the recorded hash; an empty record proves nothing."""
+    expected = grammar["expected"]
+    if not expected:
+        return [GRAMMAR_EMPTY_REASON]
+    wrong = sorted(name for name, digest in expected.items() if grammar["actual"].get(name) != digest)
+    return list(map(GRAMMAR_MISMATCH.format, wrong))
+
+
+def _import_reasons(imports):
+    missing = [name for name in PROJECT_MODULES if not imports.get(name)]
+    return [f"project: interpreter cannot import {name}" for name in missing]
+
+
+def _project_reasons(facts):
+    return [
+        *_when(facts["interpreter"] is None, INTERPRETER_REASON),
+        *_when(not facts["pytest_project"], PYTEST_REASON),
+        *_import_reasons(facts["imports"]),
+    ]
+
+
+def _content_reasons(source):
+    path = source["path"]
+    if not source["utf8"]:
+        return [f"{path}: is not readable UTF-8 text"]
+    return _when(not source["parses"], f"{path}: does not parse with the project interpreter")
+
+
+def _source_reasons(source):
+    """A file outside the root gets one reason: nothing else about it was collected."""
+    path = source["path"]
+    if not source["inside_root"]:
+        return [f"{path}: lies outside the project root"]
+    skip = source["skip_part"]
+    return [*_when(skip is not None, f"{path}: is under skip directory {skip}"), *_content_reasons(source)]
+
+
+def check(facts):
+    """Reasons the run is incomplete, empty when every fact holds; the policy fact decides alone."""
+    if not facts["tests_allowed"]:
+        return [POLICY_REASON]
+    return [
+        *_tools_reasons(facts["tools"]),
+        *_grammar_reasons(facts["grammar"]),
+        *_project_reasons(facts),
+        *chain.from_iterable(map(_source_reasons, facts["sources"])),
+    ]
+
+
+def _run(command, env=None):
+    """Run a command with a time limit; None when it cannot start or runs too long."""
+    try:
+        return subprocess.run(
+            command, capture_output=True, text=True, errors="replace", timeout=TIMEOUT, env=env, check=False
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+
+
+def _succeeded(result):
+    return result is not None and not result.returncode
+
+
+def _git(folder, *args):
+    """Git on exactly this folder: the git directory is named, so a parent repository is never found."""
+    git_dir = folder / ".git"
+    command = ["git", f"--git-dir={git_dir}", f"--work-tree={folder}", *args]
+    return _run(command, {**os.environ, **GIT_ENV})
+
+
+def clone_head(folder):
+    """The commit a clone is at, or None when it is not a repository or git fails."""
+    result = _git(folder, "rev-parse", "HEAD")
+    return result.stdout.strip() if _succeeded(result) else None
+
+
+def clone_dirty(folder):
+    """True for any change or untracked file, and for a state that cannot be read."""
+    result = _git(folder, "status", "--porcelain")
+    return not _succeeded(result) or bool(result.stdout.strip())
+
+
+def module_imports(interpreter, name):
+    """Import in isolation (-I): the working folder and PYTHON variables cannot supply the module."""
+    return _succeeded(_run([interpreter, "-B", "-I", "-c", f"import {name}"]))
+
+
+def folder_hashes(folder):
+    """sha256 of every file under the folder, keyed by its path relative to the folder."""
+    return {
+        file.relative_to(folder).as_posix(): hashlib.sha256(file.read_bytes()).hexdigest()
+        for file in sorted(folder.rglob("*"))
+        if file.is_file()
+    }
+
+
+def read_lock(file):
+    """The recorded hashes of the lock file; empty when it is missing or not a JSON object."""
+    try:
+        data = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def project_interpreter(root):
+    """The project interpreter as written, not resolved: a resolved venv python loses its venv."""
+    for relative in INTERPRETERS:
+        candidate = root / relative
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _has_marker(root):
+    return any((root / name).is_file() for name in MARKER_FILES)
+
+
+def _mentions_pytest(file):
+    return file.is_file() and "pytest" in file.read_text(encoding="utf-8", errors="replace")
+
+
+def pytest_project(root):
+    """The rule of crapper (uses_pytest): a marker file, or the word pytest in a settings file."""
+    return _has_marker(root) or any(_mentions_pytest(root / name) for name in SETTINGS_FILES)
+
+
+def skip_part(relative):
+    """The first folder of the relative path that is a skip folder, else None; the file name does not count."""
+    return next((part for part in relative.parent.parts if part in SKIP_DIRS), None)
+
+
+def _is_utf8(file):
+    try:
+        file.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return True
+
+
+def _parses(interpreter, file):
+    if interpreter is None:
+        return False
+    return _succeeded(_run([interpreter, "-B", "-I", "-c", PARSE_CODE, str(file)]))
+
+
+def _inside_facts(top, resolved, interpreter):
+    utf8 = _is_utf8(resolved)
+    return {
+        "skip_part": skip_part(resolved.relative_to(top)),
+        "utf8": utf8,
+        "parses": utf8 and _parses(interpreter, resolved),
+    }
+
+
+def source_facts(root, path, interpreter):
+    """Facts of one changed file; inside-root is decided first and nothing is read for a file outside."""
+    top = root.resolve()
+    resolved = (root / path).resolve()
+    inside = resolved.is_relative_to(top)
+    facts = {"path": path, "inside_root": inside, "skip_part": None, "utf8": False, "parses": False}
+    if inside:
+        facts.update(_inside_facts(top, resolved, interpreter))
+    return facts
+
+
+def tool_facts(tools_root, name):
+    """The import runs with the interpreter of the tool environment inside the tool root."""
+    folder = tools_root / name
+    return {
+        "imports": module_imports(str(tools_root / TOOL_PYTHON), name),
+        "head": clone_head(folder),
+        "dirty": clone_dirty(folder),
+    }
+
+
+def grammar_facts(tools_root):
+    return {
+        "expected": read_lock(tools_root / GRAMMAR_LOCK),
+        "actual": folder_hashes(tools_root / GRAMMAR_DIR),
+    }
+
+
+def _tools_facts(tools_root):
+    return {name: tool_facts(tools_root, name) for name in TOOL_NAMES}
+
+
+def _import_facts(interpreter):
+    return {name: interpreter is not None and module_imports(interpreter, name) for name in PROJECT_MODULES}
+
+
+def _sources_facts(root, changed, interpreter):
+    return [source_facts(root, path, interpreter) for path in changed]
+
+
+def collect(root, changed, tools_root, tests_allowed):
+    """Build the facts for check; with tests not allowed nothing of the project is touched."""
+    if not tests_allowed:
+        return {"tests_allowed": False}
+    interpreter = project_interpreter(root)
+    return {
+        "tests_allowed": True,
+        "tools": _tools_facts(tools_root),
+        "grammar": grammar_facts(tools_root),
+        "interpreter": interpreter,
+        "pytest_project": pytest_project(root),
+        "imports": _import_facts(interpreter),
+        "sources": _sources_facts(root, changed, interpreter),
+    }
