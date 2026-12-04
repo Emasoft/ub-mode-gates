@@ -37,15 +37,16 @@ def _tokens(text: str) -> list[tuple[str, str]]:
     """Split EDN text into (kind, text) tokens, rejecting anything outside the subset."""
     tokens: list[tuple[str, str]] = []
     position = 0
-    while True:
-        match = _TOKEN.match(text, position)
-        if match is None:
+    # finditer ends on its own, so no change to this loop can make it run forever. It skips text
+    # that matches nothing, which shows as a match that does not start where the last one ended.
+    for match in _TOKEN.finditer(text):
+        if match.start() != position:
             raise ValueError(f"unknown token at {position}")
         kind = str(match.lastgroup)
-        if kind == "end":
-            return tokens
-        tokens.append((kind, match.group(kind)))
+        if kind != "end":  # trailing blanks give two end matches, so they are dropped by kind
+            tokens.append((kind, match.group(kind)))
         position = match.end()
+    return tokens
 
 
 def _unescaped(match: re.Match[str]) -> str:
