@@ -191,6 +191,11 @@ def test_document_malformed_text_raises(text):
     with pytest.raises(ValueError):
         edn._document(text)
 
+@pytest.mark.parametrize("duplicate_entry", [":survived 0", '"survived" 0'])
+def test_parse_duplicate_map_key_raises(duplicate_entry):
+    text = _with_form().replace(":survived 2", f":survived 2 {duplicate_entry}")
+    with pytest.raises(ValueError, match="duplicate map key"):
+        edn.parse(text)
 
 @pytest.mark.parametrize("text", ["{:a 1 :b}", "{:a [1}", "nil", "{[1] 2}", "[]", '"x"', ""])
 def test_parse_malformed_text_raises(text):

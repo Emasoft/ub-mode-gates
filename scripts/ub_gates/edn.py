@@ -71,9 +71,13 @@ _ATOMS = {"string": _string, "keyword": _name, "int": int}
 def _pairs(items: list[Any]) -> dict[Any, Any]:
     """Pair up the items of a map body as keys and values."""
     try:
-        return dict(zip(items[::2], items[1::2], strict=True))
+        pairs = dict(zip(items[::2], items[1::2], strict=True))
     except TypeError as error:
         raise ValueError("map key that cannot be a key") from error
+    # Last-wins semantics would erase earlier mutation outcome evidence.
+    if len(pairs) != len(items[::2]):
+        raise ValueError("duplicate map key")
+    return pairs
 
 
 def _items(closer: str, tokens: Iterator[tuple[str, str]]) -> list[Any]:
