@@ -288,3 +288,63 @@ def test_script_exits_with_the_main_return_code(monkeypatch, tmp_path, crapper):
 
 def test_importing_the_module_does_not_run_main():
     assert runpy.run_path(str(SCRIPT), run_name="not_main")["MIN_LINES"] == 4
+
+
+def _plant_walk(monkeypatch, found):
+    """Plant a fake dryer.discover whose iter_source_files returns found; record its calls."""
+    calls = []
+
+    def iter_source_files(paths):
+        calls.append(paths)
+        return found
+
+    _plant(monkeypatch, "dryer.discover", iter_source_files=iter_source_files)
+    return calls
+
+
+def test_walk_lists_relative_posix_paths_in_the_order_returned(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    _plant_walk(monkeypatch, [root / "b.py", root / "pkg" / "a.py"])
+    assert toolside.walk(tmp_path, []) == {"files": ["b.py", "pkg/a.py"]}
+    _plant_walk(monkeypatch, [root / "pkg" / "a.py", root / "b.py"])
+    assert toolside.walk(tmp_path, []) == {"files": ["pkg/a.py", "b.py"]}
+
+
+def test_walk_hands_dryer_the_resolved_root_alone(tmp_path, monkeypatch):
+    calls = _plant_walk(monkeypatch, [])
+    toolside.walk(tmp_path / "sub" / "..", [])
+    assert calls == [[tmp_path.resolve()]]
+
+
+def test_walk_ignores_the_files_argument(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    _plant_walk(monkeypatch, [root / "b.py"])
+    assert toolside.walk(tmp_path, ["x.py"]) == toolside.walk(tmp_path, []) == {"files": ["b.py"]}
+
+
+def test_walk_rejects_a_path_outside_the_root(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    _plant_walk(monkeypatch, [root / "b.py", root.parent / "elsewhere.py"])
+    with pytest.raises(ValueError):
+        toolside.walk(tmp_path, [])
+
+
+def test_walk_of_nothing_is_an_empty_list(tmp_path, monkeypatch):
+    _plant_walk(monkeypatch, [])
+    assert toolside.walk(tmp_path, []) == {"files": []}
+
+
+def test_main_walk_prints_sorted_json_and_returns_zero(tmp_path, monkeypatch, capsys):
+    root = tmp_path.resolve()
+    _plant_walk(monkeypatch, [root / "b.py", root / "a.py"])
+    assert toolside.main(["walk", str(tmp_path)]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == json.dumps({"files": ["b.py", "a.py"]}, sort_keys=True) + "\n"
+    assert captured.err == ""
+
+
+def test_usage_text_names_the_three_commands(capsys):
+    assert toolside.main(["bogus", "/root"]) == 2
+    assert capsys.readouterr().err == (
+        "usage: toolside.py functions|duplicates|walk <root> <relative file>...\n"
+    )

@@ -97,12 +97,24 @@ def duplicates(root: Path, files: list[str]) -> dict:
     return {"files": summaries, "warnings": warnings, "pairs": [_pair(item) for item in pairs]}
 
 
-_COMMANDS = {"functions": functions, "duplicates": duplicates}
+def _relative(root: Path, path: Path) -> str:
+    """Return the posix text of a walked file relative to the resolved root; a path outside it raises ValueError."""
+    return path.relative_to(root).as_posix()
+
+
+def walk(root: Path, files: list[str]) -> dict:
+    """List the source files dryer analyses when it is given the root alone, relative to the root; files is ignored."""
+    resolved = root.resolve()
+    found = importlib.import_module("dryer.discover").iter_source_files([resolved])
+    return {"files": [_relative(resolved, path) for path in found]}
+
+
+_COMMANDS = {"functions": functions, "duplicates": duplicates, "walk": walk}
 
 
 def _usage() -> int:
     """Print the usage line to stderr and return the usage exit code."""
-    print("usage: toolside.py functions|duplicates <root> <relative file>...", file=sys.stderr)
+    print("usage: toolside.py functions|duplicates|walk <root> <relative file>...", file=sys.stderr)
     return 2
 
 
