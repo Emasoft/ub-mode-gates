@@ -99,6 +99,11 @@ def test_parse_ignores_keys_that_only_resemble_da_and_brda():
         "BRDA:1,0,x,1",
         "BRDA:1,0,0,x",
         "BRDA:1,0,0,",
+        "DA:0,1",
+        "DA:-1,1",
+        "DA:1,-1",
+        "BRDA:0,0,0,1",
+        "BRDA:1,0,0,-1",
     ],
 )
 def test_parse_malformed_line_raises(line):
@@ -192,7 +197,11 @@ def test_span_counts_on_parsed_records():
         (2, 0, 0, False),  # 4+2 = 6 >= 10 is false
         (3, 0, 0, True),  # 9+3 = 12 >= 10 is true
         (9, 0, 0, True),  # 81+9 = 90 >= 10 is true
-        (10, 0, 0, True),  # 100+10 = 110 >= 10 is true
+        (10, 0, 0, True),  # t == 0 counts as 0 of 1: 100*1 = 100 >= 0*1 = 0 is true
+        (11, 0, 0, True),  # 121*1 = 121 >= -1*1 = -1 is true
+        (12, 0, 0, True),  # 144 >= -2 is true
+        (12, 0, 1, True),  # 144*1 = 144 >= -2*1 = -2 is true
+        (12, 1, 1, True),  # 144*0 = 0 >= -2*1 = -2 is true
     ],
 )
 def test_crap_fails_decision(complexity, covered, total, expected):

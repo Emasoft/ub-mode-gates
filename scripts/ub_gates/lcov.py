@@ -12,11 +12,17 @@ def _fields(payload: str, allowed: tuple[int, ...]) -> list[str]:
         raise ValueError(f"bad record payload: {payload!r}")
     return fields
 
+def _checked(line: int, count: int) -> tuple[int, int]:
+    """Reject a line number below 1 or a negative count: such a record would fall outside every span."""
+    if line < 1 or count < 0:
+        raise ValueError(f"bad record numbers: {line}, {count}")
+    return line, count
+
 
 def _parse_da(payload: str) -> tuple[int, int]:
     """Read a DA record into (line, hits); an optional checksum is ignored."""
     fields = _fields(payload, (2, 3))
-    return int(fields[0]), int(fields[1])
+    return _checked(int(fields[0]), int(fields[1]))
 
 
 def _parse_brda(payload: str) -> tuple[int, int]:
@@ -24,7 +30,7 @@ def _parse_brda(payload: str) -> tuple[int, int]:
     fields = _fields(payload, (4,))
     line, _block, _branch = (int(item) for item in fields[:3])
     taken = 0 if fields[3] == "-" else int(fields[3])
-    return line, taken
+    return _checked(line, taken)
 
 
 _ADDERS = {"DA": ("lines", _parse_da), "BRDA": ("branches", _parse_brda)}
@@ -75,5 +81,7 @@ def crap_fails(complexity: int, covered: int, total: int) -> bool:
     """True when the function fails gate 1; the formula already fails complexity 10 or more."""
     _check(complexity, covered, total)
     if total == 0:
-        return complexity * complexity + complexity >= LIMIT
+        # No record means coverage 0, the same as one record that was not hit. A separate
+        # comparison here would hold a mutant no test can kill (c*c+c is never exactly 10).
+        total = 1
     return complexity * complexity * (total - covered) ** 3 >= (LIMIT - complexity) * total**3
