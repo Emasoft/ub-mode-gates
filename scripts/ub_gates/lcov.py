@@ -1,0 +1,79 @@
+"""LCOV tracefile parsing and the CRAP decision, in integers only."""
+
+LIMIT = 10
+Pairs = list[tuple[int, int]]
+Records = dict[str, Pairs]
+
+
+def _fields(payload: str, allowed: tuple[int, ...]) -> list[str]:
+    """Split a record payload on commas and check the field count."""
+    fields = payload.split(",")
+    if len(fields) not in allowed:
+        raise ValueError(f"bad record payload: {payload!r}")
+    return fields
+
+
+def _parse_da(payload: str) -> tuple[int, int]:
+    """Read a DA record into (line, hits); an optional checksum is ignored."""
+    fields = _fields(payload, (2, 3))
+    return int(fields[0]), int(fields[1])
+
+
+def _parse_brda(payload: str) -> tuple[int, int]:
+    """Read a BRDA record into (line, taken); a dash counts as 0."""
+    fields = _fields(payload, (4,))
+    line, _block, _branch = (int(item) for item in fields[:3])
+    taken = 0 if fields[3] == "-" else int(fields[3])
+    return line, taken
+
+
+_ADDERS = {"DA": ("lines", _parse_da), "BRDA": ("branches", _parse_brda)}
+
+
+def _add(current: Records | None, key: str, payload: str) -> None:
+    """Append one DA or BRDA record to the open source file."""
+    if current is None:
+        raise ValueError(f"{key} record outside a source file: {payload!r}")
+    name, parser = _ADDERS[key]
+    current[name].append(parser(payload))
+
+
+def parse(text: str) -> dict[str, Records]:
+    """Parse LCOV text into {SF path: {lines: [(line, hits)], branches: [(line, taken)]}}."""
+    files: dict[str, Records] = {}
+    current: Records | None = None
+    for raw in text.splitlines():
+        key, _, payload = raw.partition(":")
+        if key == "SF":
+            current = files.setdefault(payload, {"lines": [], "branches": []})
+        elif key == "end_of_record":
+            current = None
+        elif key in _ADDERS:
+            _add(current, key, payload)
+    return files
+
+
+def _in_span(items: Pairs, first_line: int, last_line: int) -> Pairs:
+    """Keep the records whose line lies in first_line..last_line inclusive."""
+    return [item for item in items if first_line <= item[0] <= last_line]
+
+
+def span_counts(records: Records, first_line: int, last_line: int) -> tuple[int, int]:
+    """Return (covered, total) from the branch records of the span, else its line records."""
+    chosen = _in_span(records["branches"], first_line, last_line)
+    chosen = chosen or _in_span(records["lines"], first_line, last_line)
+    return sum(1 for item in chosen if item[1] > 0), len(chosen)
+
+
+def _check(complexity: int, covered: int, total: int) -> None:
+    """Reject complexity below 1, negative covered, or covered above total."""
+    if complexity < 1 or covered < 0 or covered > total:
+        raise ValueError(f"bad counts: {complexity}, {covered}, {total}")
+
+
+def crap_fails(complexity: int, covered: int, total: int) -> bool:
+    """True when the function fails gate 1; the formula already fails complexity 10 or more."""
+    _check(complexity, covered, total)
+    if total == 0:
+        return complexity * complexity + complexity >= LIMIT
+    return complexity * complexity * (total - covered) ** 3 >= (LIMIT - complexity) * total**3
