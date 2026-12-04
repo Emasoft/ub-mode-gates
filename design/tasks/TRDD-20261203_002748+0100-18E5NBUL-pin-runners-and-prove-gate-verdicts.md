@@ -1,10 +1,10 @@
 ---
 trdd-id: 18E5NBUL
 title: Pin runners and prove gate verdicts
-column: plan
+column: dev
 status: tasked
 created: 2026-12-03T00:27:48+0100
-updated: 2026-12-04T01:52:32+0100
+updated: 2026-12-04T01:53:48+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -42,6 +42,8 @@ Fixtures: raw CRAP rounding to 10, failed coverage with low score, stale/forged 
 - 2026-12-03T00:27:48+0100 — MANDATE issued by user (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
 - 2026-12-03T19:06:44+0100 — column → verify_assumptions by main-agent@ub-mode-gates. Pulled after NPT 1 closed; the three tool repositories are cloned into the gitignored tools_dev folder and their pins and behaviour are being checked.
 - 2026-12-04T01:46:56+0100 — column → plan by main-agent@ub-mode-gates. Assumptions verified by 30 raw fixtures in two batches; adapter rules fixed on the card after the worker code read; next is the adapter plan
+- 2026-12-04T01:53:48+0100 — column → dispatch by main-agent@ub-mode-gates. Build plan with six module-plus-test pairs is on the card
+- 2026-12-04T01:53:48+0100 — column → dev by main-agent@ub-mode-gates. Pair 1 (verdict.py and its test) is with a sonnet worker
 
 ## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-12-04
 
