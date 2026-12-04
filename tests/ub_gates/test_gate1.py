@@ -255,13 +255,13 @@ def test_complexity_mismatch_alone_is_incomplete():
 def test_entry_count_differs(rows):
     result = run({"a.py": [fn()]}, rows, HALF)
     assert result["status"] == verdict.INCOMPLETE
-    assert result["reasons"] == ["a.py: f: entry count differs", "a.py: f: stored coverage differs"]
+    assert result["reasons"] == ["a.py: f: entry count differs", "a.py: f: complexity differs", "a.py: f: stored coverage differs"]
     assert result["details"]["files"]["a.py"]["functions"][0]["status"] == verdict.INCOMPLETE
 
 
 def test_other_namespace_does_not_match():
     result = run({"a.py": [fn(ns="S")]}, [entry(ns="T")], HALF)
-    assert result["reasons"] == ["a.py: f: entry count differs", "a.py: f: stored coverage differs"]
+    assert result["reasons"] == ["a.py: f: entry count differs", "a.py: f: complexity differs", "a.py: f: stored coverage differs"]
 
 
 def test_same_name_in_two_namespaces_each_matched():
@@ -317,6 +317,13 @@ def test_same_key_group_with_one_wrong_complexity():
     result = run(TWO, [entry(cov="100.0", cx=2), entry(cov="50.0")], GROUP)
     assert result["status"] == verdict.INCOMPLETE
     assert result["reasons"] == ["a.py: f: complexity differs"] * 2
+
+
+def test_same_key_group_with_different_complexities_in_any_order():
+    functions = {"a.py": [fn(cx=1, start=1, end=2), fn(cx=2, start=3, end=4)]}
+    result = run(functions, [entry(cx=2, cov="100.0"), entry(cx=1, cov="50.0")], GROUP)
+    assert result["status"] == verdict.PASS
+    assert result["reasons"] == []
 
 
 def test_same_key_group_over_two_files():

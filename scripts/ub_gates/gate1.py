@@ -134,9 +134,10 @@ def _count_text(counts: tuple[int, int] | None) -> str:
     return NO_RECORD_TEXT if counts is None else number_text(*counts)
 
 
-def _complexity_hit(rows: list[dict], fn: dict) -> bool:
-    """True when any entry row has another complexity than the function."""
-    return any(row["complexity"] != fn["complexity"] for row in rows)
+def _complexity_hit(rows: list[dict], mates: list[tuple[str, dict]]) -> bool:
+    """True when the complexities of the entry rows differ, as a sorted list, from those of the mates."""
+    # compared as a group: a property getter and its setter share namespace and name and may differ in complexity
+    return sorted(row["complexity"] for row in rows) != sorted(fn["complexity"] for _, fn in mates)
 
 
 def _stored_hit(ctx: _Ctx, rows: list[dict], mates: list[tuple[str, dict]]) -> bool:
@@ -151,7 +152,7 @@ def _hit_reasons(ctx: _Ctx, file: str, fn: dict, rows: list[dict], mates: list[t
     name = fn["name"]
     checks = (
         (len(rows) != len(mates), "entry count differs"),
-        (_complexity_hit(rows, fn), "complexity differs"),
+        (_complexity_hit(rows, mates), "complexity differs"),
         (_stored_hit(ctx, rows, mates), "stored coverage differs"),
     )
     return [f"{file}: {name}: {text}" for hit, text in checks if hit]
