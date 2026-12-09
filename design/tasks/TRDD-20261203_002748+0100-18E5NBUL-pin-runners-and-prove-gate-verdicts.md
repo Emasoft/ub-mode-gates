@@ -4,7 +4,7 @@ title: Pin runners and prove gate verdicts
 column: dev
 status: tasked
 created: 2026-12-03T00:27:48+0100
-updated: 2026-12-04T16:41:58+0100
+updated: 2026-12-09T17:26:54+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -44,6 +44,7 @@ Fixtures: raw CRAP rounding to 10, failed coverage with low score, stale/forged 
 - 2026-12-04T01:46:56+0100 — column → plan by main-agent@ub-mode-gates. Assumptions verified by 30 raw fixtures in two batches; adapter rules fixed on the card after the worker code read; next is the adapter plan
 - 2026-12-04T01:53:48+0100 — column → dispatch by main-agent@ub-mode-gates. Build plan with six module-plus-test pairs is on the card
 - 2026-12-04T01:53:48+0100 — column → dev by main-agent@ub-mode-gates. Pair 1 (verdict.py and its test) is with a sonnet worker
+- 2026-12-09T17:26:53+0100 — main-agent@ub-mode-gates: the step 6f draft (8 files) cannot be committed. The janitor pre-commit hook refuses it on one UBS critical, python.taint.command at preflight.py:131 (sys.argv -> _parses -> _run -> subprocess executable). Bisect at the repo path, one run each: preflight alone 0, adapter alone 0, preflight with manifest, gate1 or toolside 0, preflight (draft or HEAD version) with adapter 1; scans of scratch copies reproduce nothing. Cause read in code: adapter.main --root -> _preflight (project_python grant) -> preflight.collect -> project_interpreter(root) -> _parses/_run. A stdin-bytes variant of _parses was tried and still flagged, so it was reverted. Draft left uncommitted with a backup in reports_dev/ub-runner/draft-backup-20261209 and 4 of 7 draft test files run green (47, 15, 86, 142 passed). Open: owner decision among hold, a prototyped redesign, or a waiver whose mechanism is unread. No code was committed.
 
 ## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-12-04
 
