@@ -4,7 +4,7 @@ title: Pin runners and prove gate verdicts
 column: dev
 status: tasked
 created: 2026-12-03T00:27:48+0100
-updated: 2026-12-10T16:21:10+0100
+updated: 2026-12-10T17:05:53+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -48,6 +48,7 @@ Fixtures: raw CRAP rounding to 10, failed coverage with low score, stale/forged 
 - 2026-12-10: read the janitor 3.11.1 pre-commit hook (shield_hook.py, _ubs_scan). For an intended UBS finding its refusal message offers a ubs:ignore comment on the flagged line; it also has a precommit_ubs_mode=advisory option. Asked the owner whether to move the project-interpreter launch into its own function and mark only that line (recommended); no answer yet, no code changed. Not tested: whether UBS honors the mark on this taint finding.
 - 2026-12-10: read the scanner source (ubs_core suppression.py and analyzers/taint_py.py): a comment ubs:ignore[python.taint.command] on the flagged statement, or on the line above it, suppresses only that rule there. Read, not run. The mark would have to cover both preflight launches of the project Python (module_imports and _parses), moved into one new function; UBS may then report another route through the shared _run helper, which also runs git. Clearing the scan does not finish step 6f: E1-E9, the seam tests and the UB gates on the draft are still open.
 - 2026-12-10: precision on the pending ignore mark. The 12-09 08:26 scan traces the finding as sys.argv -> _parses() -> file -> _run(), the checked file path passed as an argument; the interpreter-path route appeared only in the reverted stdin experiment. A mark would hide both. If approved, tool_facts (tools Python from --tools-root, which also calls module_imports) must stay on the unmarked helper.
+- 2026-12-10, owner: "fix the plugin potential issues and shortcomings. ask the advisor for an opinion." Advisor consulted. Fix list: (1) commit block: scan the whole package first, then one rule-scoped ubs:ignore[python.taint.command] with its reason on the subprocess.run in preflight._run; it covers every route into _run (project Python, tools Python, git, file argument), and the scanner accepts no sanitizer for a tainted executable. Agent decision under that order, owner may veto. (2) derive the changed list from git (T2). (3) step 6f remainder: E1-E9, seam tests, the three gates. Done: T10. Not a bug: empty list (T3). Design work, not started: OS isolation, the mod, distribution docs; the plugin is not installable yet.
 
 ## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-12-04
 
