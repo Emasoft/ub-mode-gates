@@ -25,3 +25,6 @@ __pycache__/
 .pytest_cache/
 .coverage
 htmlcov/
+/.trashcan/*
+!/.trashcan/.gitkeep
+!/.trashcan/README.txt
