@@ -1,0 +1,7 @@
+{
+  "name": "ub-mode-gates",
+  "version": "0.1.0",
+  "description": "Quality gates (crapper, dryer, mutator) an agent runs after every code change, shipped as the ub-gates skill. The gate tools are installed separately; nothing runs automatically.",
+  "license": "MIT",
+  "repository": "https://github.com/sunmughan/ub-mode-gates"
+}
