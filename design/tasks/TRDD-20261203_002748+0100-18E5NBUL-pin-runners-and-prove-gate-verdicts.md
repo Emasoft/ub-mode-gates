@@ -4,7 +4,7 @@ title: Pin runners and prove gate verdicts
 column: dev
 status: tasked
 created: 2026-12-03T00:27:48+0100
-updated: 2026-12-10T17:05:53+0100
+updated: 2026-12-10T17:10:55+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -49,6 +49,7 @@ Fixtures: raw CRAP rounding to 10, failed coverage with low score, stale/forged 
 - 2026-12-10: read the scanner source (ubs_core suppression.py and analyzers/taint_py.py): a comment ubs:ignore[python.taint.command] on the flagged statement, or on the line above it, suppresses only that rule there. Read, not run. The mark would have to cover both preflight launches of the project Python (module_imports and _parses), moved into one new function; UBS may then report another route through the shared _run helper, which also runs git. Clearing the scan does not finish step 6f: E1-E9, the seam tests and the UB gates on the draft are still open.
 - 2026-12-10: precision on the pending ignore mark. The 12-09 08:26 scan traces the finding as sys.argv -> _parses() -> file -> _run(), the checked file path passed as an argument; the interpreter-path route appeared only in the reverted stdin experiment. A mark would hide both. If approved, tool_facts (tools Python from --tools-root, which also calls module_imports) must stay on the unmarked helper.
 - 2026-12-10, owner: "fix the plugin potential issues and shortcomings. ask the advisor for an opinion." Advisor consulted. Fix list: (1) commit block: scan the whole package first, then one rule-scoped ubs:ignore[python.taint.command] with its reason on the subprocess.run in preflight._run; it covers every route into _run (project Python, tools Python, git, file argument), and the scanner accepts no sanitizer for a tainted executable. Agent decision under that order, owner may veto. (2) derive the changed list from git (T2). (3) step 6f remainder: E1-E9, seam tests, the three gates. Done: T10. Not a bug: empty list (T3). Design work, not started: OS isolation, the mod, distribution docs; the plugin is not installable yet.
+- 2026-12-10, correction to the fix list. The advisor requires one step before the ignore comment: validate at each launch point into preflight._run (module_imports: name is an identifier and interpreter is an existing file; _parses: file is a regular file; _git: folder is a directory). This adds safety but will not clear the finding: from the source, not run, the only listed command sanitizer is shlex.quote, which does not count for an executable, and the only guard refiner is for URLs. The advisor expects a second critical at the Popen in workcopy.py; if the scan shows it or any other critical, ask the owner, add no further mark. AGENTS.md forbids silencing a red gate by excluding a file; agent reading under the fix order: it names crapper, dryer and mutator, and a rule-scoped scanner comment excludes no file. Owner may veto. Added: .claude-plugin/plugin.json (80ee017).
 
 ## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-12-04
 
