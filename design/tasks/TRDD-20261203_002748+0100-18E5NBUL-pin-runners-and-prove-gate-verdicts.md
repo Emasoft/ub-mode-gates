@@ -4,7 +4,7 @@ title: Pin runners and prove gate verdicts
 column: dev
 status: tasked
 created: 2026-12-03T00:27:48+0100
-updated: 2026-12-10T16:15:51+0100
+updated: 2026-12-10T16:21:10+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -47,6 +47,7 @@ Fixtures: raw CRAP rounding to 10, failed coverage with low score, stale/forged 
 - 2026-12-09T17:26:53+0100 — main-agent@ub-mode-gates: the step 6f draft (8 files) cannot be committed. The janitor pre-commit hook refuses it on one UBS critical, python.taint.command at preflight.py:131 (sys.argv -> _parses -> _run -> subprocess executable). Bisect at the repo path, one run each: preflight alone 0, adapter alone 0, preflight with manifest, gate1 or toolside 0, preflight (draft or HEAD version) with adapter 1; scans of scratch copies reproduce nothing. Cause read in code: adapter.main --root -> _preflight (project_python grant) -> preflight.collect -> project_interpreter(root) -> _parses/_run. A stdin-bytes variant of _parses was tried and still flagged, so it was reverted. Draft left uncommitted with a backup in reports_dev/ub-runner/draft-backup-20261209 and 4 of 7 draft test files run green (47, 15, 86, 142 passed). Open: owner decision among hold, a prototyped redesign, or a waiver whose mechanism is unread. No code was committed.
 - 2026-12-10: read the janitor 3.11.1 pre-commit hook (shield_hook.py, _ubs_scan). For an intended UBS finding its refusal message offers a ubs:ignore comment on the flagged line; it also has a precommit_ubs_mode=advisory option. Asked the owner whether to move the project-interpreter launch into its own function and mark only that line (recommended); no answer yet, no code changed. Not tested: whether UBS honors the mark on this taint finding.
 - 2026-12-10: read the scanner source (ubs_core suppression.py and analyzers/taint_py.py): a comment ubs:ignore[python.taint.command] on the flagged statement, or on the line above it, suppresses only that rule there. Read, not run. The mark would have to cover both preflight launches of the project Python (module_imports and _parses), moved into one new function; UBS may then report another route through the shared _run helper, which also runs git. Clearing the scan does not finish step 6f: E1-E9, the seam tests and the UB gates on the draft are still open.
+- 2026-12-10: precision on the pending ignore mark. The 12-09 08:26 scan traces the finding as sys.argv -> _parses() -> file -> _run(), the checked file path passed as an argument; the interpreter-path route appeared only in the reverted stdin experiment. A mark would hide both. If approved, tool_facts (tools Python from --tools-root, which also calls module_imports) must stay on the unmarked helper.
 
 ## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-12-04
 
