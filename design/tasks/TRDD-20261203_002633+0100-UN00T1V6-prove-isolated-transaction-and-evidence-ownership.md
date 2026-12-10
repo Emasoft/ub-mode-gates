@@ -4,7 +4,7 @@ title: Prove isolated transaction and evidence ownership
 column: todo
 status: tasked
 created: 2026-12-03T00:26:33+0100
-updated: 2026-12-10T09:45:17+0100
+updated: 2026-12-10T17:17:02+0100
 current-owner: user
 created-by: user
 task-type: security
@@ -40,6 +40,7 @@ Direct edits, shell/background descendants, native agents/tools, absent or disab
 - STATUS 2026-12-10: column todo, threat model written, no build started. CHANGED CONTEXT, decided on TRDD-XGI4SIVN under the owner order quoted on TRDD-HAQ8AU6A: the separate launcher process is dropped, so read controller in the body as whatever component ends up owning the receipt. This card now owns three open questions: (1) who may write a receipt and how a forged one is rejected, including whether a separate broker process and OS-level isolation are needed; (2) the out-of-session check, candidate: git hooks (reference-transaction limited to refs/heads, and pre-push) that verify the receipt, installed by the owner command; their behaviour is to be read from the git documentation and measured here; (3) what is unprotected when the mod is absent or disabled. The body requirements stand until each is measured, and the rule that shell parsing is not a security boundary is kept.
 - RECEIVED from NPT 1 as exit gate items of this card: a commit and a push without a current receipt are refused when made directly, through a script file, through sh -c, through a subprocess, from a background task, through an MCP tool and from another terminal; a forged receipt is rejected; what is unprotected with the mod absent, skipped or timed out is checked against a run. FIRST STEP: the threat model. Under bypassPermissions the agent can write any receipt store, so a lazy agent and a hostile agent lead to different builds.
 - 2026-12-10: FIRST STEP done, see ## Threat model (end of card). NEXT ACTION: measure whether OS-level isolation is needed (open question 1), starting from the container prototype. Agent reading, not an owner decision: the body asks for the HOSTILE scope, with a separate OS identity owning evidence and receipts. The owner may narrow the scope to LAZY. The code facts come partly from the uncommitted step 6f draft.
+- 2026-12-10: the leaking copies named in T10 were moved to .trashcan/20261210_171614+0100; scripts_dev has no env -u PYTHONPATH line left.
 
 ## Threat model
 
