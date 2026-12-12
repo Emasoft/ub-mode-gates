@@ -1323,3 +1323,31 @@ def test_limits_fold_the_short_grant_keys_and_refuse_a_conflict_or_an_unknown_ke
     with pytest.raises(ValueError, match="unsupported"):
         adapter._limits({"surprise": 1})
     assert adapter._limits(None)["max_workers"] == 1
+
+
+@pytest.mark.parametrize("status, statuses, overridden", [
+    (verdict.FAIL, (verdict.FAIL,), True),
+    (verdict.INCOMPLETE, (verdict.FAIL,), False),
+    (verdict.INCOMPLETE, (verdict.FAIL, verdict.INCOMPLETE), True),
+    (verdict.PASS, (verdict.FAIL, verdict.INCOMPLETE), False),
+])
+def test_override_g3_takes_the_baseline_only_for_the_listed_statuses(status, statuses, overridden):
+    gates = {"g3": adapter._gate(verdict.PASS, "kept")}
+    adapter._override_g3(gates, status, "baseline said so", statuses)
+    reasons = "\n".join(gates["g3"]["reasons"])
+    assert ("baseline said so" in reasons) is overridden
+    assert ("kept" in reasons) is (not overridden)
+
+
+def test_late_failure_reports_a_missing_candidate_and_a_missing_interpreter(tmp_path, monkeypatch):
+    (tmp_path / "x.py").write_text("x = 1\n")
+    pre = {"status": verdict.PASS, "reasons": []}
+    plan = {"removed": []}
+    limits = {"max_bytes": 1, "seconds": 1, "max_workers": 1}
+    monkeypatch.setattr(adapter.preflight, "project_interpreter", lambda _folder: None)
+    gone, none_yet = adapter._late_failure(tmp_path, ["gone.py"], pre, plan, limits)
+    assert none_yet is None and "candidate input missing from work copy" in json.dumps(gone)
+    nointerp, none_yet = adapter._late_failure(tmp_path, ["x.py"], pre, plan, limits)
+    assert none_yet is None and adapter.preflight.INTERPRETER_REASON in json.dumps(nointerp)
+    monkeypatch.setattr(adapter.preflight, "project_interpreter", lambda _folder: "python")
+    assert adapter._late_failure(tmp_path, ["x.py"], pre, plan, limits) == (None, "python")

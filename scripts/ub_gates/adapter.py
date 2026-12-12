@@ -816,25 +816,49 @@ def _with_unsupported(gates, files):
 def _evidence(root, changed, tools_root, limits, holder):
     """Produce the report inside one copy; the holder carries what cleanup needs."""
     grants = {name: limits.get(name) for name in GRANTS}
-    pre = {"status": verdict.INCOMPLETE, "reasons": []}
     root, tools_root = Path(root), Path(tools_root)
     normalized = _normalize(root, changed)
     holder["normalized"] = normalized
+    report, pre, plan = _plan_stage(root, normalized, tools_root, limits, grants, holder)
+    if report is not None:
+        return report
+    folder, seal = _fill_copy(root, plan, limits, holder)
+    report, interpreter = _late_failure(folder, normalized, pre, plan, limits)
+    if report is not None:
+        return report
+    collected, issue, status, reason = _collect_and_baseline(folder, normalized, interpreter, grants,
+                                                             (tools_root, limits, seal))
+    if issue:
+        gates = _incomplete(issue)
+        _override_g3(gates, status, reason, (verdict.FAIL,))
+    else:
+        gates = _run_gates(folder, normalized, collected, tools_root, limits, grants, status, seal)
+        _override_g3(gates, status, reason, (verdict.FAIL, verdict.INCOMPLETE))
+    return verdict.report(pre, gates, normalized, plan["removed"], limits)
+
+
+def _plan_stage(root, normalized, tools_root, limits, grants, holder):
+    """Everything before the copy exists: (early report or None, preflight result, copy plan or None)."""
     if not normalized:
-        pre["reasons"] = ["changed path list is empty"]
-        return _failed_report(pre, [], pre["reasons"][0], limits)
+        pre = {"status": verdict.INCOMPLETE, "reasons": ["changed path list is empty"]}
+        return _failed_report(pre, [], pre["reasons"][0], limits), pre, None
     missing, _found = _inventory(root, normalized)
     if missing:
         pre = {"status": verdict.INCOMPLETE, "reasons": missing}
-        return _failed_report(pre, normalized, missing[0], limits)
+        return _failed_report(pre, normalized, missing[0], limits), pre, None
     pre = _preflight(root, normalized, tools_root, grants)
     if pre["status"] != verdict.PASS:
-        return verdict.report(pre, _incomplete("preflight did not pass"), normalized, [], limits)
+        return verdict.report(pre, _incomplete("preflight did not pass"), normalized, [], limits), pre, None
     _entries, plan = _copy_plan(root, limits)
     holder["removed"] = plan["removed"]
     if plan["reasons"]:
-        pre = {"status": verdict.INCOMPLETE, "reasons": plan["reasons"]}
-        return _failed_report(pre, normalized, plan["reasons"][0], limits, plan["removed"])
+        failed = {"status": verdict.INCOMPLETE, "reasons": plan["reasons"]}
+        return _failed_report(failed, normalized, plan["reasons"][0], limits, plan["removed"]), pre, plan
+    return None, pre, plan
+
+
+def _fill_copy(root, plan, limits, holder):
+    """Make and fill the work copy and seal it; the verified seal goes to the holder."""
     folder = workcopy.make(workcopy.WORK_PARENT)
     holder["folder"] = folder
     seal = _copy_seal(root, folder, plan, limits)
@@ -844,31 +868,38 @@ def _evidence(root, changed, tools_root, limits, holder):
     # only readable while the same seal still holds, so the caller re-checks it
     # after _evidence returns instead of trusting an unsealed report.
     holder["seal"] = seal
+    return folder, seal
+
+
+def _late_failure(folder, normalized, pre, plan, limits):
+    """(report, interpreter): a report when the filled copy lacks a candidate file or an interpreter."""
     if not _present(folder, normalized):
-        return _failed_report(pre, normalized, "candidate input missing from work copy", limits, plan["removed"])
+        return _failed_report(pre, normalized, "candidate input missing from work copy", limits, plan["removed"]), None
     interpreter = preflight.project_interpreter(Path(folder))
     if interpreter is None:
-        return _failed_report(pre, normalized, preflight.INTERPRETER_REASON, limits, plan["removed"])
+        return _failed_report(pre, normalized, preflight.INTERPRETER_REASON, limits, plan["removed"]), None
+    return None, interpreter
+
+
+def _collect_and_baseline(folder, normalized, interpreter, grants, launch):
+    """Collection first, then the baseline, each only with its grant; launch is (tools_root, limits, seal)."""
+    tools_root, limits, seal = launch
     env = _environment(tools_root)
     if grants.get("collection") is True:
-        collected, collection_issue = _collect(folder, normalized, interpreter, env, limits, seal)
+        collected, issue = _collect(folder, normalized, interpreter, env, limits, seal)
     else:
-        collected, collection_issue = set(), "policy: collection grant is not exactly true"
+        collected, issue = set(), "policy: collection grant is not exactly true"
     if grants.get("baseline") is True:
-        baseline_status, baseline_reason = _baseline(folder, interpreter, env, limits, normalized, seal)
+        status, reason = _baseline(folder, interpreter, env, limits, normalized, seal)
     else:
-        baseline_status, baseline_reason = verdict.INCOMPLETE, "policy: baseline grant is not exactly true"
-    if collection_issue:
-        gates = _incomplete(collection_issue)
-        if baseline_status == verdict.FAIL:
-            gates["g3"] = _gate(verdict.FAIL, baseline_reason)
-        return verdict.report(pre, gates, normalized, plan["removed"], limits)
-    gates = _run_gates(folder, normalized, collected, tools_root, limits, grants, baseline_status, seal)
-    if baseline_status == verdict.FAIL:
-        gates["g3"] = _gate(verdict.FAIL, baseline_reason)
-    elif baseline_status == verdict.INCOMPLETE:
-        gates["g3"] = _gate(verdict.INCOMPLETE, baseline_reason)
-    return verdict.report(pre, gates, normalized, plan["removed"], limits)
+        status, reason = verdict.INCOMPLETE, "policy: baseline grant is not exactly true"
+    return collected, issue, status, reason
+
+
+def _override_g3(gates, status, reason, statuses):
+    """A failed or incomplete baseline decides Gate 3 over whatever the gates produced."""
+    if status in statuses:
+        gates["g3"] = _gate(status, reason)
 
 
 def run(root, changed, tools_root, limits):
