@@ -1208,3 +1208,41 @@ def test_g3_policy_and_missing_gates_each_stop_the_run_and_clear_when_met(tmp_pa
         assert gate["status"] == verdict.INCOMPLETE and reason in "\n".join(gate["reasons"])
     assert adapter._g3_missing_gate(tmp_path, ["x.py"]) is None
     assert adapter._g3_missing_gate(tmp_path, ["gone.py"])["status"] == verdict.INCOMPLETE
+
+
+def test_g1_blocked_names_each_missing_precondition(tmp_path):
+    (tmp_path / "x.py").write_text("x = 1\n")
+    assert adapter._g1_blocked(tmp_path, ["x.py"], True) is None
+    assert adapter._g1_blocked(tmp_path, [], True)["status"] == verdict.NOT_APPLICABLE
+    policy = adapter._g1_blocked(tmp_path, ["x.py"], "yes")
+    assert policy["status"] == verdict.INCOMPLETE and "grant" in "\n".join(policy["reasons"])
+    missing = adapter._g1_blocked(tmp_path, ["gone.py"], True)
+    assert missing["status"] == verdict.INCOMPLETE and "missing" in "\n".join(missing["reasons"])
+
+
+@pytest.mark.parametrize("entry_fresh, coverage_fresh, report, zero_data, expected", [
+    (True, True, b"lcov", False, True),
+    (False, True, b"lcov", False, False),
+    (True, False, b"lcov", True, False),
+    (True, False, None, True, True),
+    (True, False, None, False, False),
+])
+def test_crap_fresh_needs_fresh_entries_and_fresh_coverage_or_a_run_with_no_data(
+        monkeypatch, entry_fresh, coverage_fresh, report, zero_data, expected):
+    monkeypatch.setattr(adapter, "_fresh", lambda *_args: entry_fresh)
+    monkeypatch.setattr(adapter.gate1, "_zero_data", lambda _output: zero_data)
+    assert adapter._crap_fresh("folder", 0.0, coverage_fresh, report, "out") is expected
+
+
+@pytest.mark.parametrize("code, timed_out, issue, failed", [(0, False, None, False), (2, False, None, False),
+                                                           (1, False, None, True), (0, True, None, True),
+                                                           (0, False, "drift", True)])
+def test_crapper_launch_accepts_exit_zero_or_two_and_names_any_other_problem(
+        tmp_path, monkeypatch, code, timed_out, issue, failed):
+    monkeypatch.setattr(adapter, "_sealed_run", lambda *_args, **_kwargs: ((code, "out", timed_out), issue, None))
+    monkeypatch.setattr(adapter, "_tool_command", lambda *_args: ["crapper"])
+    monkeypatch.setattr(adapter, "_environment", lambda _tools: {})
+    started, result, problem = adapter._crapper_launch(tmp_path, ["x.py"], tmp_path, {"seconds": 1}, None)
+    assert (problem is not None) is failed
+    assert problem == (issue or (f"crapper failed (exit {code}, timeout={timed_out}): out" if failed else None))
+    assert started > 0 and result == (code, "out", timed_out)

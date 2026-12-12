@@ -522,42 +522,76 @@ def _g1(folder, sources, tools_root, limits, grant, seal):
     The second return value is the reusable (digest, functions) pair the
     mutation gate needs, or None when the verdict is not reusable.
     """
+    blocked = _g1_blocked(folder, sources, grant)
+    if blocked:
+        return blocked, None
+    started, result, problem = _crapper_launch(folder, sources, tools_root, limits, seal)
+    if problem:
+        return _gate(verdict.INCOMPLETE, problem), None
+    try:
+        return _g1_assess(folder, sources, (tools_root, limits, seal), started, result[1])
+    except (OSError, ValueError, RecursionError, TypeError, KeyError) as error:
+        return _gate(verdict.INCOMPLETE, f"crapper evidence invalid: {error}"), None
+
+
+def _g1_blocked(folder, sources, grant):
+    """A gate when there is nothing to check, the grant is missing or a candidate file is gone."""
+    if not sources:
+        return _gate(verdict.NOT_APPLICABLE, "no changed Python source files")
+    if grant is not True:
+        return _gate(verdict.INCOMPLETE, "policy: crapper coverage grant is not exactly true")
+    if not _present(folder, sources):
+        return _gate(verdict.INCOMPLETE, "candidate input missing before crapper")
+    return None
+
+
+def _crapper_launch(folder, sources, tools_root, limits, seal):
+    """One sealed crapper launch: (start time, result, problem), problem is None when it ran."""
     declarations = (".metrics/crap.edn", "target/coverage/python/lcov.info",
                     "target/coverage/python/.coverage")
-    if not sources:
-        return _gate(verdict.NOT_APPLICABLE, "no changed Python source files"), None
-    if grant is not True:
-        return _gate(verdict.INCOMPLETE, "policy: crapper coverage grant is not exactly true"), None
-    if not _present(folder, sources):
-        return _gate(verdict.INCOMPLETE, "candidate input missing before crapper"), None
     started = datetime.now(UTC).timestamp()
     result, issue, _modified = _sealed_run(seal, _tool_command(tools_root, "crapper", "--threshold", "10", *sources),
                                            folder, _environment(tools_root), limits["seconds"], sources,
                                            output_files=declarations)
     if issue:
-        return _gate(verdict.INCOMPLETE, issue), None
+        return started, result, issue
     code, output, timed_out = result
     if timed_out or code not in (0, 2):
-        return _gate(verdict.INCOMPLETE, f"crapper failed (exit {code}, timeout={timed_out}): {output}"), None
-    records, report_digest, coverage_fresh = None, None, False
-    try:
-        report_bytes = _sealed_bytes(seal, folder, "target/coverage/python/lcov.info")
-        if report_bytes is not None:
-            report_digest = hashlib.sha256(report_bytes).hexdigest()
-            records = lcov.parse(report_bytes.decode("utf-8"))
-            coverage_fresh = _fresh(folder, "target/coverage/python/lcov.info", started)
-            coverage_fresh = coverage_fresh and all(name in records or str((Path(folder) / name).resolve()) in records for name in sources)
-        functions = _tool_result(folder, "functions", sources, tools_root, limits, seal)
-        entry_bytes = _sealed_bytes(seal, folder, ".metrics/crap.edn")
-        if entry_bytes is None:
-            raise ValueError("missing crapper .metrics/crap.edn evidence")
-        entries = gate1.parse_entries(entry_bytes.decode("utf-8"))
-        evidence_fresh = _fresh(folder, ".metrics/crap.edn", started) and (coverage_fresh or (report_bytes is None and gate1._zero_data(output)))
-        result_gate, reusable = gate1.assess(sources, functions, entries, records, output, evidence_fresh)
-        reuse = (report_digest, functions) if reusable and report_digest is not None else None
-        return result_gate, reuse
-    except (OSError, ValueError, RecursionError, TypeError, KeyError) as error:
-        return _gate(verdict.INCOMPLETE, f"crapper evidence invalid: {error}"), None
+        return started, result, f"crapper failed (exit {code}, timeout={timed_out}): {output}"
+    return started, result, None
+
+
+def _coverage_facts(folder, sources, seal, started):
+    """(lcov bytes, their digest, parsed records, fresh) from the sealed report, or four empty facts."""
+    report_bytes = _sealed_bytes(seal, folder, "target/coverage/python/lcov.info")
+    if report_bytes is None:
+        return None, None, None, False
+    records = lcov.parse(report_bytes.decode("utf-8"))
+    fresh = _fresh(folder, "target/coverage/python/lcov.info", started)
+    fresh = fresh and all(name in records or str((Path(folder) / name).resolve()) in records for name in sources)
+    return report_bytes, hashlib.sha256(report_bytes).hexdigest(), records, fresh
+
+
+def _crap_fresh(folder, started, coverage_fresh, report_bytes, output):
+    """The crapper entries are fresh, and so is the coverage, unless the run had no data to report."""
+    if not _fresh(folder, ".metrics/crap.edn", started):
+        return False
+    return coverage_fresh or (report_bytes is None and gate1._zero_data(output))
+
+
+def _g1_assess(folder, sources, launch, started, output):
+    """Read the sealed evidence and let gate1 decide; launch is (tools_root, limits, seal)."""
+    tools_root, limits, seal = launch
+    report_bytes, report_digest, records, coverage_fresh = _coverage_facts(folder, sources, seal, started)
+    functions = _tool_result(folder, "functions", sources, tools_root, limits, seal)
+    entry_bytes = _sealed_bytes(seal, folder, ".metrics/crap.edn")
+    if entry_bytes is None:
+        raise ValueError("missing crapper .metrics/crap.edn evidence")
+    entries = gate1.parse_entries(entry_bytes.decode("utf-8"))
+    fresh = _crap_fresh(folder, started, coverage_fresh, report_bytes, output)
+    result_gate, reusable = gate1.assess(sources, functions, entries, records, output, fresh)
+    reusable_pair = (report_digest, functions) if reusable and report_digest is not None else None
+    return result_gate, reusable_pair
 
 
 def _g2(folder, sources, tools_root, limits, grant, seal):
