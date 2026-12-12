@@ -1,6 +1,13 @@
 """Focused safety tests for the adapter orchestration."""
 
 
+import hashlib
+import json
+import os
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 
 from scripts.ub_gates import adapter, manifest, verdict, workcopy
@@ -646,6 +653,18 @@ def test_run_early_report_drift_invalidates_all_gates(tmp_path, monkeypatch):
     assert report["removed"] == ["old/lcov.info"]
 
 
+def _write_crapper_evidence(folder, lcov_bytes, entry):
+    """Land the Crapper outputs in a work copy with mtimes newer than the launch."""
+    coverage, metrics = folder / "target/coverage/python/lcov.info", folder / ".metrics/crap.edn"
+    coverage.parent.mkdir(parents=True)
+    coverage.write_bytes(lcov_bytes)
+    metrics.parent.mkdir()
+    metrics.write_text(entry, encoding="utf-8")
+    fresh = time.time() + 1
+    for item in (coverage, metrics):
+        os.utime(item, (fresh, fresh))
+
+
 @pytest.mark.parametrize("crapping_exit", [0, 99])
 def test_crapper_failure_stops_before_scan_or_sweep(tmp_path, monkeypatch, crapping_exit):
     """Identical matching evidence, varied only by the Crapper exit code.
@@ -655,18 +674,11 @@ def test_crapper_failure_stops_before_scan_or_sweep(tmp_path, monkeypatch, crapp
     sweep digest guard refuses before the first launch. The seal is real, so
     the evidence the gate reads back is sealed exactly as it lands.
     """
-    import json
-    import os
-    import time
-    from pathlib import Path
-
     sources = ["x.py"]
     folder = tmp_path / "copy"
     folder.mkdir()
     (folder / "x.py").write_text("def f():\n    return 0\n")
     seal = manifest.Seal(folder, 100_000, manifest.expected(folder, ["x.py"], 100_000))
-    coverage = folder / "target/coverage/python/lcov.info"
-    metrics = folder / ".metrics/crap.edn"
     data = b"SF:x.py\nDA:1,1\nDA:2,1\nend_of_record\n"
     entry = (
         "{:entries [\n"
@@ -684,14 +696,8 @@ def test_crapper_failure_stops_before_scan_or_sweep(tmp_path, monkeypatch, crapp
     def run(command, _folder, _env, _seconds):
         if command == crapper:
             # The producer writes the identical matching evidence, then reports
-            # its exit code; freshness comes from the mtimes it sets here.
-            coverage.parent.mkdir(parents=True)
-            coverage.write_bytes(data)
-            metrics.parent.mkdir()
-            metrics.write_text(entry, encoding="utf-8")
-            fresh = time.time() + 1
-            os.utime(coverage, (fresh, fresh))
-            os.utime(metrics, (fresh, fresh))
+            # its exit code; freshness comes from the mtimes the helper sets.
+            _write_crapper_evidence(folder, data, entry)
             return crapping_exit, "", False
         if command == helper:
             return 0, json.dumps(functions), False
@@ -933,3 +939,200 @@ def test_g3_qualifies_kills_before_proving_a_verdict(tmp_path, monkeypatch, case
         assert MUTATION_KILL_REASON not in "\n".join(result["reasons"])
     if spec["sweep_reason"]:
         assert spec["sweep_reason"] in "\n".join(result["reasons"])
+
+
+# ---- end-to-end group E1-E9: adapter.main driven from argv to JSON and exit code ----
+
+_E2E_OK = (0, "", False)
+_E2E_COLLECT = (0, "tests/test_x.py::test_f\n1 test collected\n", False)
+_E2E_LCOV = b"SF:x.py\nDA:1,1\nDA:2,1\nend_of_record\n"
+_E2E_WALK = ["x.py", "tests/test_x.py"]
+_E2E_ORDER = ["collect", "baseline", "crapper", "functions", "walk", "duplicates"]
+_E2E_POLICY = "policy: mutation sweep grant is not exactly true"
+_E2E_UNSUPPORTED = "unsupported changed source language: y.ts"
+_E2E_DRIFT = "sealed manifest entry changed or missing: x.py"
+_E2E_PAIR = {"score": 0.8, "left": {"file": "x.py", "start_line": 1, "end_line": 2},
+             "right": {"file": "y.py", "start_line": 1, "end_line": 2}}
+_E2E_GATES = ("g1", "g2", "g3")
+
+
+def _e2e_json(value):
+    return lambda _folder: (0, json.dumps(value), False)
+
+
+def _e2e_dups(files=("tests/test_x.py", "x.py"), pairs=(), warnings=()):
+    return {"files": {name: {"entries": 2, "below": 1} for name in files},
+            "warnings": list(warnings), "pairs": list(pairs)}
+
+
+def _e2e_crapper(complexity):
+    """Crapper evidence for one function at full coverage: its CRAP equals its complexity."""
+    entry = ("{:entries [\n  {:name \"f\", :namespace \"x\", :complexity %d, "
+             ":coverage 100.0, :crap %d.0}\n]}\n" % (complexity, complexity))
+
+    def crapper(folder):
+        _write_crapper_evidence(folder, _E2E_LCOV, entry)
+        return _E2E_OK
+    return crapper
+
+
+def _e2e_functions(complexity):
+    return {"x.py": [{"name": "f", "namespace": "x", "start_line": 1, "end_line": 2, "complexity": complexity}]}
+
+
+def _e2e_complex(complexity):
+    return {"crapper": _e2e_crapper(complexity), "functions": _e2e_json(_e2e_functions(complexity))}
+
+
+def _e2e_sweep(folder):
+    target = folder / ".metrics/mutate/x.edn"
+    target.parent.mkdir(parents=True)
+    target.write_text("{}\n", encoding="utf-8")
+    return _E2E_OK
+
+
+def _e2e_tamper(folder):
+    (folder / "x.py").write_text("tampered\n", encoding="utf-8")
+    return 0, json.dumps(_e2e_dups()), False
+
+
+def _e2e_fakes(**overrides):
+    fakes = {"collect": lambda _folder: _E2E_COLLECT, "baseline": lambda _folder: _E2E_OK,
+             "crapper": _e2e_crapper(1), "functions": _e2e_json(_e2e_functions(1)),
+             "walk": _e2e_json({"files": _E2E_WALK}), "duplicates": _e2e_json(_e2e_dups()),
+             "scan": lambda _folder: _E2E_OK, "sweep": _e2e_sweep}
+    return {**fakes, **overrides}
+
+
+def _e2e_gate3(status, killed, survived):
+    detail = {"status": status, "killed": killed, "survived": survived, "uncovered": 0, "reasons": []}
+    decision = {"status": status, "reasons": [], "details": {"files": {"x.py": detail}}}
+    return type("Gate", (), {"decide": staticmethod(lambda *_args: decision)})
+
+
+def _e2e_shapes(tools, folder):
+    base = [str(tools / "envs/ub/bin/python"), "-B", "-I"]
+    helper = [*base, str(Path(adapter.__file__).with_name("toolside.py"))]
+    return {"collect": ["python", "-B", "-m", "pytest", "--collect-only", "-q"],
+            "baseline": ["python", "-B", "-m", "pytest"],
+            "crapper": [*base, "-m", "crapper", "--threshold", "10", "x.py"],
+            "functions": [*helper, "functions", str(folder), "x.py"],
+            "walk": [*helper, "walk", str(folder)],
+            "duplicates": [*helper, "duplicates", str(folder)],
+            "scan": [*base, "-m", "mutator", "--scan", "x.py"],
+            "sweep": [*base, "-m", "mutator", "--mutate-all", "--use-existing-coverage",
+                      "--max-workers", "1", "x.py"]}
+
+
+def _e2e_run(shapes, fakes, launches, unexpected):
+    def match(command):
+        return [name for name, shape in shapes.items()
+                if command == shape or (name == "duplicates" and command[:len(shape)] == shape)]
+
+    def run(command, folder, _env, _seconds):
+        names = match(command)
+        if not names:
+            unexpected.append(command)
+            return 1, "unexpected", False
+        launches.append(names[0])
+        return fakes[names[0]](Path(folder))
+    return run
+
+
+def _main_case(tmp_path, monkeypatch, capsys, fakes, extra_argv=(), check_reasons=(), extra_files=None):
+    """Drive adapter.main for real; only the producers, git inventory, make and preflight facts are stubbed."""
+    root = _production_root(tmp_path)
+    for name, text in {"tests/test_x.py": "def test_f():\n    assert True\n", **(extra_files or {})}.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    names = sorted(item.relative_to(root).as_posix() for item in root.rglob("*")
+                   if item.is_file() and ".venv" not in item.parts)
+    tools, copy = tmp_path.resolve() / "tools", tmp_path / "copy"
+    launches, unexpected, made = [], [], []
+    monkeypatch.setattr(adapter, "_inventory", lambda _root, _changed: ([], set(names)))
+    monkeypatch.setattr(adapter, "_copy_plan",
+                        lambda _root, _limits: ([], {"copy": names, "removed": [], "reasons": []}))
+    monkeypatch.setattr(adapter, "_observe", lambda _folder: ("", None))
+    monkeypatch.setattr(adapter.preflight, "collect", lambda *_args: {})
+    monkeypatch.setattr(adapter.preflight, "check", lambda _facts: list(check_reasons))
+    monkeypatch.setattr(adapter.preflight, "project_interpreter", lambda _folder: "python")
+    monkeypatch.setattr(adapter.workcopy, "make", lambda _parent: made.append(copy) or copy)
+    monkeypatch.setattr(adapter.workcopy, "run", _e2e_run(_e2e_shapes(tools, copy), fakes, launches, unexpected))
+    before = hashlib.sha256((root / "x.py").read_bytes()).hexdigest()
+    code = adapter.main(["--root", str(root), "--tools-root", str(tools), "--changed", "x.py",
+                         "--allow-project-python", "--allow-collection", "--allow-baseline",
+                         "--allow-crapper-coverage", *extra_argv])
+    report = json.loads(capsys.readouterr().out)
+    intact = hashlib.sha256((root / "x.py").read_bytes()).hexdigest() == before
+    return SimpleNamespace(code=code, report=report, launches=launches, unexpected=unexpected,
+                           made=made, intact=intact)
+
+
+def _e2e_reasons(case, name):
+    return "\n".join(case.report["gates"][name]["reasons"])
+
+
+def _assert_e2e(case, code, statuses):
+    assert case.code == code
+    assert case.report["verdict"] == {1: verdict.FAIL, 2: verdict.INCOMPLETE}[code]
+    assert [case.report["gates"][name]["status"] for name in _E2E_GATES] == list(statuses)
+    assert case.unexpected == []
+    assert case.intact
+
+
+_E2E_GRID = [
+    pytest.param({}, {}, (), 2, (verdict.PASS, verdict.PASS, verdict.INCOMPLETE), ("g3",), _E2E_POLICY, id="E1"),
+    pytest.param({"walk": _e2e_json({"files": [*_E2E_WALK, "y.py"]}),
+                  "duplicates": _e2e_json(_e2e_dups(("tests/test_x.py", "x.py", "y.py"), [_E2E_PAIR]))},
+                 {"y.py": "def g():\n    return 0\n"}, (), 1,
+                 (verdict.PASS, verdict.FAIL, verdict.INCOMPLETE), ("g2",),
+                 "x.py:1-2 and y.py:1-2 are duplicates at 0.8", id="E2"),
+    pytest.param(_e2e_complex(10), {}, (), 1,
+                 (verdict.FAIL, verdict.PASS, verdict.INCOMPLETE), ("g1",), "x.py: f: CRAP 10 or more", id="E3"),
+    pytest.param({"duplicates": _e2e_json(_e2e_dups(warnings=["w"]))}, {}, (), 2,
+                 (verdict.PASS, verdict.INCOMPLETE, verdict.INCOMPLETE), ("g2",), "dryer warning: w",
+                 id="E4-warning"),
+    pytest.param({"duplicates": _e2e_json({"pairs": "bad"})}, {}, (), 2,
+                 (verdict.PASS, verdict.INCOMPLETE, verdict.INCOMPLETE), ("g2",),
+                 "helper output is not a duplicates result", id="E4-malformed"),
+    pytest.param(_e2e_complex(20), {"y.ts": "const a = 1;\n"}, ("--changed", "y.ts"), 1,
+                 (verdict.FAIL, verdict.INCOMPLETE, verdict.INCOMPLETE), _E2E_GATES, _E2E_UNSUPPORTED, id="E8"),
+    pytest.param({"duplicates": _e2e_tamper}, {}, (), 2,
+                 (verdict.INCOMPLETE,) * 3, _E2E_GATES, _E2E_DRIFT, id="E9"),
+]
+
+
+@pytest.mark.parametrize("overrides, extra_files, extra_argv, code, statuses, where, reason", _E2E_GRID)
+def test_main_end_to_end_verdict_and_exit(tmp_path, monkeypatch, capsys, overrides, extra_files,
+                                          extra_argv, code, statuses, where, reason):
+    case = _main_case(tmp_path, monkeypatch, capsys, _e2e_fakes(**overrides), extra_argv, (), extra_files)
+    _assert_e2e(case, code, statuses)
+    assert case.launches == _E2E_ORDER
+    assert all(reason in _e2e_reasons(case, name) for name in where)
+    if reason == _E2E_DRIFT:
+        assert all(case.report["gates"][name]["reasons"][0] == reason for name in where)
+
+
+def test_main_end_to_end_failed_preflight_launches_nothing(tmp_path, monkeypatch, capsys):
+    """E5: a failed preflight stops before the copy is made or any producer runs."""
+    reason = "crapper: HEAD is not the pin"
+    case = _main_case(tmp_path, monkeypatch, capsys, _e2e_fakes(), check_reasons=[reason])
+    _assert_e2e(case, 2, (verdict.INCOMPLETE,) * 3)
+    assert reason in case.report["preflight"]["reasons"]
+    assert case.launches == []
+    assert case.made == []
+
+
+@pytest.mark.parametrize("stubbed, code, status, expected", [
+    pytest.param((verdict.PASS, 1, 0), 2, verdict.INCOMPLETE,
+                 {"killed": 0, "unverified_kills": 1, "survived": 0}, id="E6"),
+    pytest.param((verdict.FAIL, 0, 1), 1, verdict.FAIL, {"killed": 0, "survived": 1}, id="E7"),
+])
+def test_main_end_to_end_sweep_qualifies_kills(tmp_path, monkeypatch, capsys, stubbed, code, status, expected):
+    monkeypatch.setattr(adapter, "gate3", _e2e_gate3(*stubbed))
+    case = _main_case(tmp_path, monkeypatch, capsys, _e2e_fakes(), ("--allow-mutation-sweep",))
+    _assert_e2e(case, code, (verdict.PASS, verdict.PASS, status))
+    assert case.launches == [*_E2E_ORDER, "scan", "sweep"]
+    detail = case.report["gates"]["g3"]["details"]["files"]["x.py"]
+    assert {key: detail[key] for key in expected} == expected
+    assert (MUTATION_KILL_REASON in _e2e_reasons(case, "g3")) == ("unverified_kills" in expected)
