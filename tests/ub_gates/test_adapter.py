@@ -1136,3 +1136,27 @@ def test_main_end_to_end_sweep_qualifies_kills(tmp_path, monkeypatch, capsys, st
     detail = case.report["gates"]["g3"]["details"]["files"]["x.py"]
     assert {key: detail[key] for key in expected} == expected
     assert (MUTATION_KILL_REASON in _e2e_reasons(case, "g3")) == ("unverified_kills" in expected)
+
+
+def test_main_changed_from_git_unreadable_is_incomplete(tmp_path, monkeypatch, capsys):
+    """T2: when git cannot list the changed files the run is INCOMPLETE, never an empty pass."""
+    monkeypatch.setattr(adapter.preflight, "changed_files", lambda _folder: None)
+    code = adapter.main(["--root", str(tmp_path), "--tools-root", str(tmp_path / "tools"), "--changed-from-git"])
+    report = json.loads(capsys.readouterr().out)
+    assert report["verdict"] == verdict.INCOMPLETE
+    assert report["verdict"] == verdict.INCOMPLETE
+    assert "git could not list the changed files" in json.dumps(report)
+
+
+def test_main_changed_from_git_adds_the_listed_files_to_the_given_ones(tmp_path, monkeypatch, capsys):
+    seen = []
+
+    def fake_run(_root, changed, _tools, limits):
+        seen.append(changed)
+        return verdict.report({"status": verdict.INCOMPLETE, "reasons": ["stub"]}, adapter._incomplete("stub"), [], [], limits)
+
+    monkeypatch.setattr(adapter.preflight, "changed_files", lambda _folder: ["b.py", "c.py"])
+    monkeypatch.setattr(adapter, "run", fake_run)
+    adapter.main(["--root", str(tmp_path), "--tools-root", str(tmp_path), "--changed", "a.py", "--changed-from-git"])
+    capsys.readouterr()
+    assert seen == [["a.py", "b.py", "c.py"]]
