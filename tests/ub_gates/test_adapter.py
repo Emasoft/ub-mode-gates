@@ -1,0 +1,935 @@
+"""Focused safety tests for the adapter orchestration."""
+
+
+import pytest
+
+from scripts.ub_gates import adapter, manifest, verdict, workcopy
+
+
+def test_normalize_rejects_option_and_escape(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "a.py").write_text("x = 1\n")
+    (root / "-x.py").write_text("x = 1\n")
+    with pytest.raises(ValueError):
+        adapter._normalize(root, ["--help"])
+    with pytest.raises(ValueError):
+        adapter._normalize(root, ["../outside.py"])
+    with pytest.raises(ValueError):
+        adapter._normalize(root, ["./-x.py"])
+    with pytest.raises(ValueError):
+        adapter._normalize(root, [str(root / "-x.py")])
+
+
+def test_normalize_resolves_and_deduplicates_paths(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "a.py").write_text("x = 1\n")
+    assert adapter._normalize(root, ["a.py", str(root / "a.py")]) == ["a.py"]
+
+
+def test_requested_missing_path_fails_closed_without_deletion_grant(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    monkeypatch.setattr(workcopy, "entries", lambda _root: [])
+    missing, found = adapter._inventory(root, ["gone.py"])
+    assert found == set()
+    assert missing == ["gone.py: requested path missing from inventory; deletions are not authenticated"]
+
+def test_verified_copy_loss_blocks_inputs_after_runner(tmp_path, monkeypatch):
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    source = folder / "x.py"
+    source.write_text("x = 1\n")
+
+    def lose_copy(*_args):
+        source.unlink()
+        return 0, "", False
+
+    monkeypatch.setattr(adapter.workcopy, "run", lose_copy)
+    result = adapter._run(["runner"], folder, {}, 1, ["x.py"])
+    assert result == ((0, "", False), "candidate input changed during subprocess", True)
+    assert not source.exists()
+
+
+def test_copy_loss_blocks_helper_before_launch(tmp_path, monkeypatch):
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    launches = []
+    monkeypatch.setattr(adapter.workcopy, "run", lambda *args: launches.append(args))
+    result = adapter._run(["runner"], folder, {}, 1, ["lost.py"])
+    assert result == (None, "candidate input missing before subprocess", False)
+    assert launches == []
+
+
+def test_collection_duplicate_ids_must_not_inflate_reported_count(tmp_path):
+    (tmp_path / "test_x.py").write_text("def test_x(): pass\n")
+    text = "test_x.py::test_x\ntest_x.py::test_x\n2 tests collected\n"
+    with pytest.raises(ValueError, match="unique node IDs"):
+        adapter._collect_shape(text, tmp_path)
+
+
+def test_collection_requires_exact_count_summary(tmp_path):
+    (tmp_path / "test_x.py").write_text("def test_x(): pass\n")
+    with pytest.raises(ValueError, match="does not match"):
+        adapter._collect_shape("test_x.py::test_x\n2 tests collected\n", tmp_path)
+
+
+def test_collection_rejects_unknown_output(tmp_path):
+    with pytest.raises(ValueError, match="unknown pytest collection output"):
+        adapter._collect_shape("warning: cannot collect\n0 tests collected\n", tmp_path)
+
+
+def test_grant_denial_is_separate_and_strict():
+    assert adapter._denied({"project_python": True}) == [
+        "policy: collection grant is not exactly true",
+        "policy: baseline grant is not exactly true",
+        "policy: crapper_coverage grant is not exactly true",
+        "policy: mutation_sweep grant is not exactly true",
+    ]
+    assert adapter._denied({name: 1 for name in adapter.GRANTS}) == [
+        f"policy: {name} grant is not exactly true" for name in adapter.GRANTS
+    ]
+
+def test_grant_denied_does_not_run_collect_or_baseline(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "a.py").write_text("x = 1\n")
+    calls = []
+    monkeypatch.setattr(adapter, "_inventory", lambda *_args: ([], {"a.py"}))
+    monkeypatch.setattr(adapter, "_preflight", lambda *_args: {"status": verdict.PASS, "reasons": []})
+    monkeypatch.setattr(adapter, "_collect", lambda *_args: calls.append("collect"))
+    monkeypatch.setattr(adapter, "_baseline", lambda *_args: calls.append("baseline"))
+    report = adapter.run(root, ["a.py"], tmp_path, {"project_python": True})
+    assert report["verdict"] == verdict.INCOMPLETE
+    assert calls == []
+
+def test_collection_grant_denial_launches_nothing(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "a.py").write_text("x = 1\n")
+    launches = []
+    monkeypatch.setattr(adapter, "_inventory", lambda *_args: ([], {"a.py"}))
+    monkeypatch.setattr(adapter, "_preflight", lambda *_args: {"status": verdict.PASS, "reasons": []})
+    monkeypatch.setattr(adapter.workcopy, "run", lambda *args: launches.append(args))
+    report = adapter.run(root, ["a.py"], tmp_path, {"project_python": True})
+    assert report["verdict"] == verdict.INCOMPLETE
+    assert report["gates"]["g1"]["status"] == verdict.INCOMPLETE
+    assert launches == []
+
+
+def test_missing_candidate_rejected_before_preflight_or_runner(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    launches = []
+    monkeypatch.setattr(adapter, "_inventory", lambda *_args: (["gone.py: requested path missing from inventory; deletions are not authenticated"], set()))
+    monkeypatch.setattr(adapter, "_preflight", lambda *_args: launches.append("preflight"))
+    monkeypatch.setattr(adapter.workcopy, "run", lambda *args: launches.append(args))
+    report = adapter.run(root, ["gone.py"], tmp_path, {})
+    assert report["verdict"] == verdict.INCOMPLETE
+    assert report["changed"] == ["gone.py"]
+    assert launches == []
+
+
+def test_baseline_nonzero_completed_is_fail(monkeypatch, tmp_path):
+    monkeypatch.setattr(adapter, "_sealed_run", lambda *args, **kwargs: ((1, "two failed", False), None, False))
+    status, reason = adapter._baseline(tmp_path, "python", {}, {"seconds": 3}, ["x.py"], None)
+    assert status == verdict.FAIL
+    assert "two failed" in reason
+
+
+def test_baseline_timeout_is_incomplete(monkeypatch, tmp_path):
+    monkeypatch.setattr(adapter, "_sealed_run", lambda *args, **kwargs: ((-9, "", True), None, False))
+    status, _reason = adapter._baseline(tmp_path, "python", {}, {"seconds": 3}, ["x.py"], None)
+    assert status == verdict.INCOMPLETE
+
+
+def test_unsupported_mixed_scope_preserves_baseline_failure(monkeypatch, tmp_path):
+    monkeypatch.setattr(adapter.classify, "split", lambda *_args: {
+        "tests": [], "sources": ["x.py"], "others": ["x.ts"], "none": []
+    })
+    monkeypatch.setattr(adapter, "_g1", lambda *_args: (adapter._gate(verdict.FAIL, "python CRAP failure"), ("fresh-digest", {"x.py": [{"namespace": "x"}]})))
+    monkeypatch.setattr(adapter, "_g2", lambda *_args: adapter._gate(verdict.PASS, "python duplication checked"))
+    monkeypatch.setattr(adapter, "_g3", lambda *_args: adapter._gate(verdict.FAIL, "python mutation failure"))
+    gates = adapter._run_gates(tmp_path, ["x.py", "x.ts"], set(), tmp_path,
+                               {"seconds": 3, "max_workers": 1}, {"crapper_coverage": True}, verdict.FAIL, None)
+    assert gates["g1"]["status"] == verdict.FAIL
+    assert gates["g2"]["status"] == verdict.INCOMPLETE
+    assert gates["g3"]["status"] == verdict.FAIL
+    assert gates["g1"]["details"]["unsupported_sources"] == ["x.ts"]
+    assert gates["g2"]["details"]["unsupported_sources"] == ["x.ts"]
+
+def test_sweep_requires_existing_coverage_and_never_uses_scan_as_evidence(tmp_path, monkeypatch):
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    (folder / "x.py").write_text("x = 1\n")
+    monkeypatch.setattr(adapter, "_present", lambda *_args: True)
+    launches = []
+    monkeypatch.setattr(adapter, "_sealed_run", lambda _seal, command, *_args, **_kwargs: launches.append(command))
+    calls = []
+    fake_gate = type("Gate", (), {"decide": staticmethod(lambda *args: calls.append(args) or {"status": verdict.PASS, "reasons": [], "details": {}})})
+    monkeypatch.setattr(adapter, "gate3", fake_gate)
+    result = adapter._g3(folder, ["x.py"], tmp_path, {"seconds": 1, "max_workers": 1},
+                         {"mutation_sweep": True}, verdict.PASS, None, None)
+    assert result["status"] == verdict.INCOMPLETE
+    assert launches == []
+    assert calls == []
+
+
+def test_sweep_rechecks_exact_coverage_after_scan(tmp_path, monkeypatch):
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    (folder / "x.py").write_text("x = 1\n")
+    report = folder / "target/coverage/python/lcov.info"
+    report.parent.mkdir(parents=True)
+    report.write_bytes(b"fresh lcov")
+    digest = adapter.hashlib.sha256(report.read_bytes()).hexdigest()
+    functions = {"x.py": [{"namespace": "x"}]}
+    commands = []
+    seal = _passthrough_seal(folder)
+
+    def run(_seal, command, *_args, **_kwargs):
+        commands.append(command)
+        if "--scan" in command:
+            extra = folder / "coverage/another/lcov.info"
+            extra.parent.mkdir(parents=True)
+            extra.write_bytes(b"overlay")
+        return (0, "Scan: 0 mutation sites in x.py\n", False), None, False
+
+    monkeypatch.setattr(adapter, "_present", lambda *_args: True)
+    monkeypatch.setattr(adapter, "_sealed_run", run)
+    result = adapter._g3(folder, ["x.py"], tmp_path, {"seconds": 1, "max_workers": 1},
+                         {"mutation_sweep": True}, verdict.PASS, (digest, functions), seal)
+    assert result["status"] == verdict.INCOMPLETE
+    assert len(commands) == 1
+    assert commands[0] == [str((tmp_path / "envs/ub/bin/python").resolve()), "-B", "-I", "-m", "mutator", "--scan", "x.py"]
+
+@pytest.mark.parametrize("swapped", [False, True])
+def test_coverage_pairing_controls_sweep_digest(tmp_path, monkeypatch, swapped):
+    import json
+    import os
+    import time
+    from pathlib import Path
+
+    sources = ["x.py"]
+    (tmp_path / "x.py").write_text("def f():\n    return 0\ndef f():\n    return 1\n")
+    coverage = tmp_path / "target/coverage/python/lcov.info"
+    coverage.parent.mkdir(parents=True)
+    data = b"SF:x.py\nDA:1,0\nDA:2,0\nDA:3,1\nDA:4,1\nend_of_record\n"
+    coverage.write_bytes(data)
+    metrics = tmp_path / ".metrics/crap.edn"
+    metrics.parent.mkdir()
+    first, second = ("100.0", "0.0") if swapped else ("0.0", "100.0")
+    metrics.write_text(
+        "{:entries [\n"
+        f"  {{:name \"f\", :namespace \"x\", :complexity 4, :coverage {first}, :crap 20.0}}\n"
+        f"  {{:name \"f\", :namespace \"x\", :complexity 2, :coverage {second}, :crap 2.0}}\n"
+        "]}\n",
+        encoding="utf-8",
+    )
+    functions = {"x.py": [
+        {"name": "f", "namespace": "x", "start_line": 1, "end_line": 2, "complexity": 4},
+        {"name": "f", "namespace": "x", "start_line": 3, "end_line": 4, "complexity": 2},
+    ]}
+    prefix = [str(tmp_path / "envs/ub/bin/python"), "-B", "-I"]
+    crapper = [*prefix, "-m", "crapper", "--threshold", "10", *sources]
+    helper = [*prefix, str(Path(adapter.__file__).with_name("toolside.py")), "functions", str(tmp_path), *sources]
+    scan = [*prefix, "-m", "mutator", "--scan", *sources]
+    sweep = [*prefix, "-m", "mutator", "--mutate-all", "--use-existing-coverage", "--max-workers", "1", *sources]
+    calls = []
+
+    def run(_seal, command, *_args, **_kwargs):
+        if command == crapper:
+            fresh = time.time() + 1
+            os.utime(coverage, (fresh, fresh))
+            os.utime(metrics, (fresh, fresh))
+            return (2, "", False), None, False
+        if command == helper:
+            return (0, json.dumps(functions), False), None, False
+        if command == scan:
+            calls.append(command)
+            return (0, "", False), None, False
+        if command == sweep:
+            calls.append(command)
+            return (0, "", False), "stubbed sweep", False
+        raise AssertionError(command)
+
+    monkeypatch.setattr(adapter, "_sealed_run", run)
+    limits = {"seconds": 1, "max_workers": 1}
+    gate, reuse = adapter._g1(tmp_path, sources, tmp_path, limits, True, _passthrough_seal(tmp_path))
+    assert gate["status"] == verdict.FAIL, gate["reasons"]
+    assert ("x.py: f: stored coverage pairing differs" in gate["reasons"]) is swapped
+    assert (reuse is None) is swapped
+    result = adapter._g3(tmp_path, sources, tmp_path, limits, {"mutation_sweep": True}, verdict.PASS, reuse, _passthrough_seal(tmp_path))
+    reason = "verified fresh coverage is required for --use-existing-coverage" if swapped else "stubbed sweep"
+    assert result["status"] == verdict.INCOMPLETE
+    assert result["reasons"] == [reason]
+    assert calls == ([] if swapped else [scan, sweep])
+
+def test_limits_reject_workers_or_cap_over_4_gib():
+    with pytest.raises(ValueError, match="max_workers"):
+        adapter._limits({"max_workers": 2})
+    with pytest.raises(ValueError, match="4 GiB"):
+        adapter._limits({"max_bytes": 4 * 1024**3 + 1})
+
+
+
+def test_coverage_rejects_target_symlink(tmp_path):
+    target = tmp_path / "target"
+    target.symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(ValueError):
+        adapter._coverage_bytes(tmp_path)
+
+
+def test_coverage_rejects_alternate_only_report(tmp_path):
+    report = tmp_path / "coverage/python/lcov.info"
+    report.parent.mkdir(parents=True)
+    report.write_bytes(b"alternate")
+    with pytest.raises(ValueError):
+        adapter._coverage_bytes(tmp_path)
+
+
+def test_coverage_propagates_nested_lstat_error(tmp_path, monkeypatch):
+    base = tmp_path / "target/coverage/child"
+    base.mkdir(parents=True)
+    entry = base / "broken"
+    entry.write_text("x")
+    original = type(entry).lstat
+
+    def fail_lstat(path):
+        if path == entry:
+            raise PermissionError("lstat denied")
+        return original(path)
+
+    monkeypatch.setattr(type(entry), "lstat", fail_lstat)
+    with pytest.raises(PermissionError, match="lstat denied"):
+        adapter._coverage_bytes(tmp_path)
+
+
+def test_bad_coverage_digest_prevents_sweep_launch(tmp_path, monkeypatch):
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    (folder / "x.py").write_text("x = 1\\n")
+    report = folder / "target/coverage/python/lcov.info"
+    report.parent.mkdir(parents=True)
+    report.write_bytes(b"fresh lcov")
+    launches = []
+    monkeypatch.setattr(adapter, "_present", lambda *_args: True)
+    monkeypatch.setattr(adapter, "_sealed_run", lambda _seal, command, *_args, **_kwargs: launches.append(command))
+    result = adapter._g3(folder, ["x.py"], tmp_path, {"seconds": 1, "max_workers": 1},
+                         {"mutation_sweep": True}, verdict.PASS, ("bad digest", {"x.py": [{"namespace": "x"}]}), _passthrough_seal(folder))
+    assert result["status"] == verdict.INCOMPLETE
+    assert launches == []
+
+def test_child_environment_suppresses_pytest_artifacts(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    import sys
+
+    tools_root = tmp_path / "tools"
+    root = tools_root.resolve()
+    monkeypatch.setenv("UB_CHILD_ENV_MARKER", "parent-only")
+    env = adapter._environment(tools_root)
+    bin_dir = (root / adapter.preflight.TOOL_PYTHON).parent
+    grammar_home = root / adapter.preflight.GRAMMAR_DIR
+    assert env == {
+        "PATH": os.pathsep.join([str(bin_dir), *os.defpath.split(os.pathsep)]),
+        "HOME": str(grammar_home),
+        "XDG_CACHE_HOME": str(grammar_home),
+        "PYTEST_ADDOPTS": "-p no:cacheprovider",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    assert "UB_CHILD_ENV_MARKER" not in env
+
+    probe = tmp_path / "probe"
+    probe.mkdir()
+    (probe / "probe_helper.py").write_text("VALUE = 4242\n", encoding="utf-8")
+    (probe / "test_probe.py").write_text(
+        "from probe_helper import VALUE\n"
+        "\n"
+        "\n"
+        "def test_value():\n"
+        "    assert VALUE == 4242\n",
+        encoding="utf-8",
+    )
+    before = sorted(str(item.relative_to(probe)) for item in probe.rglob("*"))
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "test_probe.py"],
+        cwd=probe,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    after = sorted(str(item.relative_to(probe)) for item in probe.rglob("*"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert after == before
+
+
+class _PassthroughSeal:
+    """A Seal stand-in that reads bytes directly; these cases test decision logic.
+
+    Only the pre-existing decision tests use this: they assert what a gate
+    decides, not what sealing detects, so a passthrough keeps their original
+    assertion intact instead of turning every one of them into a seal test.
+    """
+
+    def __init__(self, folder):
+        self._folder = folder
+
+    def check(self, *_args, **_kwargs):
+        return None
+
+    def before(self, *_args, **_kwargs):
+        return None
+
+    def read_bytes(self, name):
+        return (self._folder / name).read_bytes()
+
+
+def _passthrough_seal(folder):
+    return _PassthroughSeal(folder)
+
+
+def _sealed_folder(tmp_path):
+    """One sealed work-copy folder holding a single producer source file."""
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    (folder / "x.py").write_text("x = 1\n", encoding="utf-8")
+    seal = manifest.Seal(folder, 100_000, manifest.expected(folder, ["x.py"], 100_000))
+    return folder, seal
+
+
+def test_sealed_run_source_mutation_then_exception_still_latches(tmp_path, monkeypatch):
+    folder, seal = _sealed_folder(tmp_path)
+
+    def mutate_then_raise(*_args):
+        (folder / "x.py").write_text("x = 2\n", encoding="utf-8")
+        (folder / "leak.txt").write_text("stray\n", encoding="utf-8")
+        raise RuntimeError("runner exploded")
+
+    monkeypatch.setattr(adapter.workcopy, "run", mutate_then_raise)
+    with pytest.raises(manifest.DriftError) as caught:
+        adapter._sealed_run(seal, ["runner"], folder, {}, 1, ["x.py"], ("out/result.txt",))
+    # The latched drift must win over the runner exception, and the later
+    # re-check must refuse without ever observing again.
+    assert "runner exploded" not in str(caught.value)
+    with pytest.raises(manifest.DriftError, match=str(caught.value)):
+        seal.check()
+
+
+def test_sealed_run_source_mutation_then_timeout_result_latches(tmp_path, monkeypatch):
+    folder, seal = _sealed_folder(tmp_path)
+
+    def mutate_then_timeout(*_args):
+        (folder / "x.py").write_text("x = 2\n", encoding="utf-8")
+        return -9, "", True
+
+    monkeypatch.setattr(adapter.workcopy, "run", mutate_then_timeout)
+    with pytest.raises(manifest.DriftError):
+        adapter._sealed_run(seal, ["runner"], folder, {}, 1, ["x.py"], ("out/result.txt",))
+    # A timed-out result is evidence too, so the drift must replace it rather
+    # than be reported in place of it.
+    with pytest.raises(manifest.DriftError):
+        seal.check()
+
+
+def test_sealed_run_clean_exact_producer_output_returns_result(tmp_path, monkeypatch):
+    folder, seal = _sealed_folder(tmp_path)
+    launches = []
+
+    def clean_producer(*args):
+        launches.append(args)
+        (folder / "out").mkdir()
+        (folder / "out/result.txt").write_text("ok\n", encoding="utf-8")
+        return 0, "clean", False
+
+    monkeypatch.setattr(adapter.workcopy, "run", clean_producer)
+    assert adapter._sealed_run(seal, ["runner"], folder, {}, 1, ["x.py"], ("out/result.txt",)) == (
+        (0, "clean", False), None, False)
+    assert len(launches) == 1
+    assert seal.read_bytes("out/result.txt") == b"ok\n"
+    with pytest.raises(manifest.DriftError):
+        adapter._sealed_run(seal, ["runner"], folder, {}, 1, ["x.py"], ("out/result.txt",))
+    assert len(launches) == 1
+
+
+def _production_root(tmp_path):
+    """A project root with one real source file and a real venv interpreter."""
+    root = tmp_path / "root"
+    (root / ".venv/bin").mkdir(parents=True)
+    (root / ".venv/bin/python").write_text("", encoding="utf-8")
+    (root / "x.py").write_text("def f():\n    return 0\n", encoding="utf-8")
+    return root
+
+
+def _production_limits():
+    return {"max_bytes": 1_000_000, "seconds": 5, "max_workers": 1,
+            "project_python": True, "collection": True, "baseline": True,
+            "crapper_coverage": True, "mutation_sweep": True}
+
+
+def _production_run(tmp_path, monkeypatch, process):
+    """Drive run() with a real fill; only the processes and preflight are stubbed."""
+    root = _production_root(tmp_path)
+    monkeypatch.setattr(adapter, "_inventory", lambda _root, _changed: ([], {"x.py"}))
+    monkeypatch.setattr(adapter, "_preflight", lambda *_args: {"status": verdict.PASS, "reasons": []})
+    monkeypatch.setattr(adapter.preflight, "project_interpreter", lambda _folder: "python")
+    monkeypatch.setattr(adapter.workcopy, "make", lambda _parent: tmp_path / "copy")
+    monkeypatch.setattr(adapter.workcopy, "run", process)
+    # The plan is stubbed only because it shells out to git; the fill and the
+    # Seal that verifies it are the real ones this regression is about.
+    monkeypatch.setattr(adapter, "_copy_plan", lambda _root, _limits: (
+        [("x.py", "file", 27)], {"copy": ["x.py"], "removed": ["old/lcov.info"], "reasons": []}))
+    return adapter.run(root, ["x.py"], tmp_path, _production_limits())
+
+
+def test_run_induce_drift_then_cleanup_error_keeps_first_reason(tmp_path, monkeypatch):
+    launches = []
+
+    def process(command, folder, _env, _seconds):
+        launches.append(command)
+        (folder / "stray.txt").write_text("drift\n", encoding="utf-8")
+        (folder / "x.py").write_text("tampered\n", encoding="utf-8")
+        return 0, "", False
+
+    def fail_cleanup(_path):
+        raise OSError("device busy")
+
+    monkeypatch.setattr(adapter.shutil, "rmtree", fail_cleanup)
+    report = _production_run(tmp_path, monkeypatch, process)
+
+    assert report["verdict"] == verdict.INCOMPLETE
+    assert all(item["status"] == verdict.INCOMPLETE for item in report["gates"].values())
+    # Exactly one launch: the latched drift stops the run before collection.
+    assert len(launches) == 1
+    reasons = report["gates"]["g1"]["reasons"]
+    # The drift reason is retained FIRST; the cleanup failure is reported separately.
+    assert reasons[0] == "sealed manifest entry changed or missing: x.py"
+    assert any("work copy cleanup failed: device busy" in reason for reason in reasons)
+    assert "cleanup failed" not in reasons[0]
+    # The removed list is retained alongside the first reason.
+    assert report["removed"] == ["old/lcov.info"]
+
+
+def test_run_late_drift_after_clean_collection_stops_baseline(tmp_path, monkeypatch):
+    launches = []
+
+    def process(command, folder, _env, _seconds):
+        launches.append(command)
+        if "--collect-only" in command:
+            (folder / "stray.txt").write_text("late drift\n", encoding="utf-8")
+            return 0, "x.py::test_x\n1 test collected\n", False
+        return 0, "", False
+
+    monkeypatch.setattr(adapter, "_collect_shape", lambda *_args: {"x.py"})
+    report = _production_run(tmp_path, monkeypatch, process)
+
+    assert report["verdict"] == verdict.INCOMPLETE
+    assert all(item["status"] == verdict.INCOMPLETE for item in report["gates"].values())
+    # Collection ran once; the baseline was refused by the latched drift.
+    assert sum("--collect-only" in command for command in launches) == 1
+    assert len(launches) == 1
+
+
+def test_run_write_then_exception_makes_all_gates_incomplete(tmp_path, monkeypatch):
+    launches = []
+
+    def process(command, folder, _env, _seconds):
+        launches.append(command)
+        (folder / "stray.txt").write_text("drift\n", encoding="utf-8")
+        raise RuntimeError("runner exploded")
+
+    report = _production_run(tmp_path, monkeypatch, process)
+
+    assert report["verdict"] == verdict.INCOMPLETE
+    assert all(item["status"] == verdict.INCOMPLETE for item in report["gates"].values())
+    assert len(launches) == 1
+    assert all("runner exploded" not in reason
+               for item in report["gates"].values() for reason in item["reasons"])
+
+
+def test_run_write_then_timeout_makes_all_gates_incomplete(tmp_path, monkeypatch):
+    launches = []
+
+    def process(command, folder, _env, _seconds):
+        launches.append(command)
+        (folder / "stray.txt").write_text("drift\n", encoding="utf-8")
+        return -9, "", True
+
+    report = _production_run(tmp_path, monkeypatch, process)
+
+    assert report["verdict"] == verdict.INCOMPLETE
+    assert all(item["status"] == verdict.INCOMPLETE for item in report["gates"].values())
+    assert len(launches) == 1
+
+
+DRIFT_AFTER_REPORT = "undeclared manifest entry: stray.txt"
+
+
+@pytest.mark.parametrize("mode", ["control", "write"])
+def test_run_clean_later_launch_on_same_seal_needs_no_redeclaration(tmp_path, monkeypatch, mode):
+    launches = []
+    injected = []
+
+    def process(command, folder, _env, _seconds):
+        launches.append(command)
+        if "--collect-only" in command:
+            return 0, "x.py::test_x\n1 test collected\n", False
+        return 0, "", False
+
+    real_report = verdict.report
+
+    def drifting_report(*args, **kwargs):
+        result = real_report(*args, **kwargs)
+        # Inject a new path into the filled copy ONLY after a passing report was
+        # built from it: the seal must be re-verified by run() itself, or that
+        # report escapes while the copy it describes is no longer the sealed one.
+        if mode == "write" and result["verdict"] == verdict.PASS:
+            injected.append(result)
+            (tmp_path / "copy" / "stray.txt").write_text("late drift\n", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(adapter, "_collect_shape", lambda *_args: {"x.py"})
+    monkeypatch.setattr(adapter, "_run_gates", lambda *args: {
+        name: adapter._gate(verdict.PASS, "stubbed gate") for name in ("g1", "g2", "g3")})
+    monkeypatch.setattr(verdict, "report", drifting_report)
+    report = _production_run(tmp_path, monkeypatch, process)
+
+    # Collection and baseline both launched on the ONE seal with no re-declaration
+    # error: an empty declaration list admits nothing and refuses nothing.
+    assert len(launches) == 2
+    assert len(injected) == (1 if mode == "write" else 0)
+    if mode == "control":
+        assert report["verdict"] == verdict.PASS
+        return
+    # The drift landed after the gates read the copy, so the discarded report is
+    # replaced by all gates INCOMPLETE keeping the FIRST reason and the same
+    # removed list, and no PASS evidence survives.
+    assert report["verdict"] == verdict.INCOMPLETE
+    assert all(item["status"] == verdict.INCOMPLETE for item in report["gates"].values())
+    for item in report["gates"].values():
+        assert item["reasons"][0] == DRIFT_AFTER_REPORT
+    assert report["removed"] == ["old/lcov.info"]
+
+def test_run_early_report_drift_invalidates_all_gates(tmp_path, monkeypatch):
+    launches = []
+    injected = []
+
+    def process(command, folder, _env, _seconds):
+        launches.append(command)
+        return 0, "", False
+
+    real_report = verdict.report
+
+    def drifting_report(*args, **kwargs):
+        result = real_report(*args, **kwargs)
+        # Inject a path into the filled copy ONLY after the early report was
+        # built from it, so the seal re-check in run() must discard that report.
+        reasons = result["gates"]["g1"]["reasons"]
+        if reasons and reasons[0] == "candidate input missing from work copy":
+            injected.append(result)
+            (tmp_path / "copy" / "stray.txt").write_text("late drift\n", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(adapter, "_present", lambda *_args: False)
+    monkeypatch.setattr(verdict, "report", drifting_report)
+    report = _production_run(tmp_path, monkeypatch, process)
+
+    assert len(injected) == 1
+    assert launches == []
+    assert report["verdict"] == verdict.INCOMPLETE
+    assert all(item["status"] == verdict.INCOMPLETE for item in report["gates"].values())
+    for item in report["gates"].values():
+        assert item["reasons"][0] == DRIFT_AFTER_REPORT
+    assert report["removed"] == ["old/lcov.info"]
+
+
+@pytest.mark.parametrize("crapping_exit", [0, 99])
+def test_crapper_failure_stops_before_scan_or_sweep(tmp_path, monkeypatch, crapping_exit):
+    """Identical matching evidence, varied only by the Crapper exit code.
+
+    Exit 0 is the control: it must reach the stubbed scan and sweep. An
+    unexpected nonzero exit must reach neither, because reuse is None and the
+    sweep digest guard refuses before the first launch. The seal is real, so
+    the evidence the gate reads back is sealed exactly as it lands.
+    """
+    import json
+    import os
+    import time
+    from pathlib import Path
+
+    sources = ["x.py"]
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    (folder / "x.py").write_text("def f():\n    return 0\n")
+    seal = manifest.Seal(folder, 100_000, manifest.expected(folder, ["x.py"], 100_000))
+    coverage = folder / "target/coverage/python/lcov.info"
+    metrics = folder / ".metrics/crap.edn"
+    data = b"SF:x.py\nDA:1,1\nDA:2,1\nend_of_record\n"
+    entry = (
+        "{:entries [\n"
+        "  {:name \"f\", :namespace \"x\", :complexity 1, :coverage 100.0, :crap 1.0}\n"
+        "]}\n"
+    )
+    functions = {"x.py": [{"name": "f", "namespace": "x", "start_line": 1, "end_line": 2, "complexity": 1}]}
+    prefix = [str(tmp_path / "envs/ub/bin/python"), "-B", "-I"]
+    crapper = [*prefix, "-m", "crapper", "--threshold", "10", *sources]
+    helper = [*prefix, str(Path(adapter.__file__).with_name("toolside.py")), "functions", str(folder), *sources]
+    scan = [*prefix, "-m", "mutator", "--scan", *sources]
+    sweep = [*prefix, "-m", "mutator", "--mutate-all", "--use-existing-coverage", "--max-workers", "1", *sources]
+    launches = []
+
+    def run(command, _folder, _env, _seconds):
+        if command == crapper:
+            # The producer writes the identical matching evidence, then reports
+            # its exit code; freshness comes from the mtimes it sets here.
+            coverage.parent.mkdir(parents=True)
+            coverage.write_bytes(data)
+            metrics.parent.mkdir()
+            metrics.write_text(entry, encoding="utf-8")
+            fresh = time.time() + 1
+            os.utime(coverage, (fresh, fresh))
+            os.utime(metrics, (fresh, fresh))
+            return crapping_exit, "", False
+        if command == helper:
+            return 0, json.dumps(functions), False
+        if command in (scan, sweep):
+            launches.append(command)
+            return 0, "", False
+        raise AssertionError(command)
+
+    fake_gate = type("Gate", (), {"decide": staticmethod(lambda *args: {"status": verdict.PASS, "reasons": [], "details": {}})})
+    monkeypatch.setattr(adapter.workcopy, "run", run)
+    monkeypatch.setattr(adapter, "_observe", lambda _folder: ("", None))
+    monkeypatch.setattr(adapter, "gate3", fake_gate)
+    limits = {"seconds": 1, "max_workers": 1}
+    gate, reuse = adapter._g1(folder, sources, tmp_path, limits, True, seal)
+    result = adapter._g3(folder, sources, tmp_path, limits, {"mutation_sweep": True}, verdict.PASS, reuse, seal)
+    # The declared evidence landed inside the one real seal and is readable in
+    # both branches, whichever exit code the producer reported.
+    assert seal.read_bytes("target/coverage/python/lcov.info") == data
+    assert seal.read_bytes(".metrics/crap.edn") == entry.encode("utf-8")
+    if crapping_exit == 0:
+        assert gate["status"] == verdict.PASS, gate["reasons"]
+        assert reuse is not None
+        assert result["status"] == verdict.PASS, result["reasons"]
+        assert launches == [scan, sweep]
+        return
+    # The producer wrote valid-looking evidence and then failed unexpectedly:
+    # the independent G1 verdict is INCOMPLETE naming that exit, reuse is
+    # refused, and neither mutation command ever launches.
+    assert gate["status"] == verdict.INCOMPLETE, gate["reasons"]
+    assert gate["reasons"] == [f"crapper failed (exit {crapping_exit}, timeout=False): "]
+    assert reuse is None
+    assert result["status"] == verdict.INCOMPLETE
+    assert result["reasons"] == ["verified fresh coverage is required for --use-existing-coverage"]
+    assert launches == []
+
+
+def test_mutation_files_deduplicates_namespaces_and_rejects_collisions():
+    functions = {"x.py": [{"namespace": "pkg::module"}, {"namespace": "pkg::module"}]}
+    assert adapter._mutation_files(functions, ["x.py"]) == (".metrics/mutate/pkg/module.edn",)
+
+    functions["y.py"] = [{"namespace": "pkg/module"}]
+    with pytest.raises(ValueError, match="map to one mutation path"):
+        adapter._mutation_files(functions, ["x.py", "y.py"])
+
+@pytest.mark.parametrize("scenario", ["helper", "guess", "collision"])
+def test_run_gates_reads_declared_mutation_evidence(tmp_path, monkeypatch, scenario):
+    """G1 stays FAIL while G3 trusts only the helper-derived mutation path.
+
+    A real Seal wraps the sweep, so a declared EDN the gate delivers is
+    sealed bytes, an undeclared filename guess latches drift, and two
+    namespaces folding onto one path are refused before any launch.
+    """
+    import hashlib
+    from pathlib import Path
+
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    for name in ("x.py", "y.py"):
+        (folder / name).write_text("def f():\n    return 0\n")
+    lcov_bytes = b"SF:x.py\nDA:1,1\nDA:2,1\nend_of_record\nSF:y.py\nDA:1,1\nDA:2,1\nend_of_record\n"
+    lcov = folder / "target/coverage/python/lcov.info"
+    lcov.parent.mkdir(parents=True)
+    lcov.write_bytes(lcov_bytes)
+    crap = folder / ".metrics/crap.edn"
+    crap.parent.mkdir()
+    crap.write_text("{:entries []}\n", encoding="utf-8")
+    sealed = ["x.py", "y.py", "target/coverage/python/lcov.info", ".metrics/crap.edn"]
+    seal = manifest.Seal(folder, 100_000, manifest.expected(folder, sealed, 100_000))
+
+    python = str((tmp_path / "tools").resolve() / "envs/ub/bin/python")
+    sources = ["x.py", "y.py"]
+    scan = [python, "-B", "-I", "-m", "mutator", "--scan", *sources]
+    sweep = [python, "-B", "-I", "-m", "mutator", "--mutate-all", "--use-existing-coverage", "--max-workers", "1", *sources]
+    limits = {"seconds": 1, "max_workers": 1}
+    grants = {"crapper_coverage": True, "mutation_sweep": True}
+    written = b"{:survivors [1]}\n"
+    launches = []
+    decisions = []
+
+    def run(command, _folder, _env, _seconds):
+        if command == scan:
+            launches.append("scan")
+            return 0, "", False
+        if command == sweep:
+            launches.append("sweep")
+            leaf = "x.edn" if scenario == "guess" else "pkg/module.edn"
+            target = folder / ".metrics/mutate" / leaf
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(written)
+            return 0, "", False
+        raise AssertionError(command)
+
+    records = {"x.py": [{"name": "f", "namespace": "pkg::module"}], "y.py": []}
+    if scenario == "collision":
+        records["y.py"] = [{"name": "g", "namespace": "pkg/module"}]
+
+    def fake_g1(_folder, _sources, _tools, _limits, _grant, _seal):
+        reuse = (hashlib.sha256(lcov_bytes).hexdigest(), records)
+        return verdict.gate(verdict.FAIL, ["independent crapper failure"], {}), reuse
+
+    class FakeGate3:
+        @staticmethod
+        def decide(_changed, _scan, _sweep, snapshots, _window, _clean):
+            decisions.append(dict(snapshots))
+            assert ".metrics/mutate/pkg/module.edn" in snapshots
+            assert snapshots[".metrics/mutate/pkg/module.edn"].encode("utf-8") == written
+            return verdict.gate(verdict.PASS, [], {})
+
+    monkeypatch.setattr(adapter, "_g1", fake_g1)
+    monkeypatch.setattr(adapter, "_g2", lambda *args: verdict.gate(verdict.PASS, [], {}))
+    monkeypatch.setattr(adapter, "_observe", lambda _folder: ("", None))
+    monkeypatch.setattr(adapter, "gate3", FakeGate3)
+    monkeypatch.setattr(adapter.workcopy, "run", run)
+
+    if scenario == "collision":
+        result = adapter._run_gates(folder, sources, set(), tmp_path / "tools", limits, grants, verdict.PASS, seal)
+        assert result["g1"]["status"] == verdict.FAIL, result["g1"]["reasons"]
+        assert result["g3"]["status"] == verdict.INCOMPLETE
+        assert any("map to one mutation path" in reason for reason in result["g3"]["reasons"])
+        assert launches == []
+        assert decisions == []
+        return
+    if scenario == "guess":
+        with pytest.raises(manifest.DriftError, match=r"undeclared manifest (entry|directory): \.metrics/mutate"):
+            adapter._run_gates(folder, sources, set(), tmp_path / "tools", limits, grants, verdict.PASS, seal)
+        assert launches == ["scan", "sweep"]
+        assert decisions == []
+        return
+    result = adapter._run_gates(folder, sources, set(), tmp_path / "tools", limits, grants, verdict.PASS, seal)
+    assert result["g1"]["status"] == verdict.FAIL, result["g1"]["reasons"]
+    assert result["g2"]["status"] == verdict.PASS
+    assert result["g3"]["status"] == verdict.PASS, result["g3"]["reasons"]
+    assert launches == ["scan", "sweep"]
+    assert len(decisions) == 1
+    assert seal.read_bytes("target/coverage/python/lcov.info") == lcov_bytes
+
+MUTATION_KILL_REASON = "Mutator does not distinguish test failures from timeouts or failed launches"
+
+
+def _mutation_form(name, line, end, killed=0, survived=0, uncovered=0, sites=1):
+    import json
+
+    fields = {"id": name, "file": "x.py", "line": line, "end-line": end,
+              "killed": killed, "survived": survived, "uncovered": uncovered, "sites": sites}
+    return "{" + " ".join(f":{key} {json.dumps(value)}" for key, value in fields.items()) + "}"
+
+
+def _mutation_snapshot(*forms):
+    import json
+
+    meta = {"source": "x.py", "namespace": "pkg.one", "tested-at": "2026-12-04T10:20:30+00:00"}
+    pairs = " ".join(f":{key} {json.dumps(value)}" for key, value in meta.items())
+    return "{" + pairs + " :outcomes {} :forms [" + " ".join(forms) + "]}"
+
+
+@pytest.mark.parametrize("case", [
+    "kills", "kills-survivor", "kills-uncovered", "kills-sweep-exit", "zero-sites",
+    "zero-sites-sweep-exit",
+])
+def test_g3_qualifies_kills_before_proving_a_verdict(tmp_path, monkeypatch, case):
+    """Real gate3.decide; an unverifiable kill must never prove PASS, and no red count moves."""
+    from datetime import UTC, datetime
+
+    specs = {
+        "kills": dict(forms=[("f", 1, 6, 1, 0, 0, 1)], rows="  x.py:3 replace op  [f]\n", sites=1,
+                      sweep_code=0, status=verdict.INCOMPLETE, detail_status=verdict.INCOMPLETE,
+                      detail={"killed": 0, "unverified_kills": 1, "survived": 0, "uncovered": 0},
+                      kill_reason=True, sweep_reason=None),
+        "kills-survivor": dict(forms=[("f", 1, 6, 1, 0, 0, 1), ("g", 10, 15, 0, 1, 0, 1)],
+                               rows="  x.py:3 replace op  [f]\n  x.py:12 replace op  [g]\n", sites=2,
+                               sweep_code=0, status=verdict.FAIL, detail_status=verdict.FAIL,
+                               detail={"killed": 0, "unverified_kills": 1, "survived": 1,
+                                       "uncovered": 0},
+                               kill_reason=True, sweep_reason=None),
+        "kills-uncovered": dict(forms=[("f", 1, 6, 1, 0, 0, 1), ("g", 10, 15, 0, 0, 1, 1)],
+                                rows="  x.py:3 replace op  [f]\n  x.py:12 replace op  [g]\n", sites=2,
+                                sweep_code=0, status=verdict.FAIL, detail_status=verdict.FAIL,
+                                detail={"killed": 0, "unverified_kills": 1, "survived": 0,
+                                        "uncovered": 1},
+                                kill_reason=True, sweep_reason=None),
+        "kills-sweep-exit": dict(forms=[("f", 1, 6, 1, 0, 0, 1)], rows="  x.py:3 replace op  [f]\n",
+                                 sites=1, sweep_code=2, status=verdict.INCOMPLETE,
+                                 detail_status=verdict.INCOMPLETE,
+                                 detail={"killed": 0, "unverified_kills": 1, "survived": 0,
+                                         "uncovered": 0},
+                                 kill_reason=True, sweep_reason="sweep: unexpected exit 2"),
+        "zero-sites": dict(forms=[], rows="", sites=0, sweep_code=0,
+                           status=verdict.NOT_APPLICABLE, detail_status=verdict.NOT_APPLICABLE,
+                           detail={"scan_sites": 0}, kill_reason=False, sweep_reason=None),
+        "zero-sites-sweep-exit": dict(forms=[], rows="", sites=0, sweep_code=2,
+                                      status=verdict.INCOMPLETE,
+                                      detail_status=verdict.NOT_APPLICABLE,
+                                      detail={"scan_sites": 0}, kill_reason=False,
+                                      sweep_reason="sweep: unexpected exit 2"),
+    }
+    spec = specs[case]
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    (folder / "x.py").write_text("x = 1\n")
+    scan_output = f"Scan: {spec['sites']} mutation sites in x.py\n" + spec["rows"]
+    snapshots = ({"x.edn": _mutation_snapshot(*(_mutation_form(*form) for form in spec["forms"]))}
+                 if spec["forms"] else {})
+    fixed = datetime(2026, 12, 4, 10, 20, 30, tzinfo=UTC)
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed
+
+    launches, runs = [], [(0, scan_output, False), (spec["sweep_code"], "", False)]
+
+    def run(_seal, command, *_args, **_kwargs):
+        launches.append(command)
+        return runs.pop(0), None, False
+
+    monkeypatch.setattr(adapter, "datetime", _Clock)
+    monkeypatch.setattr(adapter, "_present", lambda *_args: True)
+    monkeypatch.setattr(adapter, "_sealed_digest", lambda *_args: "fresh-digest")
+    monkeypatch.setattr(adapter, "_sealed_run", run)
+    monkeypatch.setattr(adapter, "_snapshots", lambda *_args: (snapshots, True))
+    reuse = ("fresh-digest", {"x.py": [{"namespace": "pkg::module"}]})
+    result = adapter._g3(folder, ["x.py"], tmp_path, {"seconds": 1, "max_workers": 1},
+                         {"mutation_sweep": True}, verdict.PASS, reuse, None)
+    assert launches == [
+        adapter._tool_command(tmp_path, "mutator", "--scan", "x.py"),
+        adapter._tool_command(tmp_path, "mutator", "--mutate-all", "--use-existing-coverage",
+                              "--max-workers", "1", "x.py"),
+    ]
+    assert result["status"] == spec["status"]
+    file_detail = result["details"]["files"]["x.py"]
+    assert file_detail["status"] == spec["detail_status"]
+    for key, value in spec["detail"].items():
+        assert file_detail[key] == value
+    if spec["kill_reason"]:
+        assert file_detail["reasons"].count(MUTATION_KILL_REASON) == 1
+        assert "\n".join(result["reasons"]).count(MUTATION_KILL_REASON) == 1
+    else:
+        assert "unverified_kills" not in file_detail
+        assert MUTATION_KILL_REASON not in "\n".join(result["reasons"])
+    if spec["sweep_reason"]:
+        assert spec["sweep_reason"] in "\n".join(result["reasons"])

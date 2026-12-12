@@ -146,16 +146,26 @@ def _stored_hit(ctx: _Ctx, rows: list[dict], mates: list[tuple[str, dict]]) -> b
     stored = sorted((row["coverage"] for row in rows), key=str)
     return expected != stored
 
+def _pair_hit(ctx: _Ctx, rows: list[dict], mates: list[tuple[str, dict]]) -> bool:
+    """True when stored complexity/coverage pairs do not match computed mate pairs."""
+    stored = sorted((row["complexity"], str(row["coverage"])) for row in rows)
+    expected = sorted((fn["complexity"], str(_count_text(_counts(ctx, file, fn)))) for file, fn in mates)
+    return stored != expected
+
 
 def _hit_reasons(ctx: _Ctx, file: str, fn: dict, rows: list[dict], mates: list[tuple[str, dict]]) -> list[str]:
     """Return one reason per failed consistency check of a function."""
     name = fn["name"]
-    # own statement: a comparison inside the tuple below gets no coverage line of its own
     count_hit = len(rows) != len(mates)
+    complexity_hit = _complexity_hit(rows, mates)
+    stored_hit = _stored_hit(ctx, rows, mates)
+    # Keep each check on its own statement so coverage can report it separately.
+    pairing_hit = not any((count_hit, complexity_hit, stored_hit)) and _pair_hit(ctx, rows, mates)
     checks = (
         (count_hit, "entry count differs"),
-        (_complexity_hit(rows, mates), "complexity differs"),
-        (_stored_hit(ctx, rows, mates), "stored coverage differs"),
+        (complexity_hit, "complexity differs"),
+        (stored_hit, "stored coverage differs"),
+        (pairing_hit, "stored coverage pairing differs"),
     )
     return [f"{file}: {name}: {text}" for hit, text in checks if hit]
 
@@ -183,31 +193,27 @@ def _status(fails: bool | None, reasons: list[str]) -> str:
     return verdict.INCOMPLETE if reasons else verdict.PASS
 
 
-def _function_result(ctx: _Ctx, file: str, fn: dict) -> tuple[dict, list[str]]:
-    """Return the detail dict and the reasons of one function."""
+def _function_result(ctx: _Ctx, file: str, fn: dict) -> tuple[dict, list[str], bool]:
+    """Return the detail dict, reasons and whether the function has evidence."""
     key = _key(fn)
     rows, mates = _rows(ctx, key), _mates(ctx, key)
     covered, total = _counts(ctx, file, fn)
     fails = _fails(fn["complexity"], covered, total)
-    reasons = _hit_reasons(ctx, file, fn, rows, mates) + _crap_reasons(file, fn, fails)
-    detail = {
-        "name": fn["name"],
-        "complexity": fn["complexity"],
-        "covered": covered,
-        "total": total,
-        "status": _status(fails, reasons),
-    }
-    return detail, reasons
+    consistency = _hit_reasons(ctx, file, fn, rows, mates)
+    reasons = consistency + _crap_reasons(file, fn, fails)
+    detail = {"name": fn["name"], "complexity": fn["complexity"], "covered": covered, "total": total, "status": _status(fails, reasons)}
+    return detail, reasons, fails is not None and not consistency
 
 
-def _summarize(results: list[tuple[dict, list[str]]]) -> tuple[str, list[str], list[dict]]:
-    """Fold function results into (file status, reasons, details)."""
-    details = [detail for detail, _ in results]
-    reasons = list(chain.from_iterable(found for _, found in results))
-    return verdict.combine(d["status"] for d in details), reasons, details
+def _summarize(results: list[tuple[dict, list[str], bool]]) -> tuple[str, list[str], list[dict], bool]:
+    """Fold function results into status, reasons, details and evidence validity."""
+    details = [detail for detail, _, _ in results]
+    reasons = list(chain.from_iterable(found for _, found, _ in results))
+    usable = bool(results) and all(evidence for _, _, evidence in results)
+    return verdict.combine(d["status"] for d in details), reasons, details, usable
 
 
-def _evaluate(ctx: _Ctx, file: str, listed: list) -> tuple[str, list[str], list[dict]]:
+def _evaluate(ctx: _Ctx, file: str, listed: list) -> tuple[str, list[str], list[dict], bool]:
     """Evaluate every function of a file."""
     return _summarize([_function_result(ctx, file, fn) for fn in listed])
 
@@ -217,33 +223,35 @@ def _no_record(ctx: _Ctx, file: str) -> bool:
     return not ctx.zero and file not in ctx.records
 
 
-def _file_result(ctx: _Ctx, file: str) -> tuple[str, list[str], list[dict]]:
-    """Return (status, reasons, function details) of one changed file."""
+def _file_result(ctx: _Ctx, file: str) -> tuple[str, list[str], list[dict], bool]:
+    """Return status, reasons, details and evidence validity of one changed file."""
     listed = ctx.functions.get(file)
     if listed is None:
-        return verdict.INCOMPLETE, [f"{file}: no functions listed"], []
+        return verdict.INCOMPLETE, [f"{file}: no functions listed"], [], False
     if not listed:
-        return verdict.NOT_APPLICABLE, [], []
+        return verdict.NOT_APPLICABLE, [], [], True
     if _no_record(ctx, file):
-        return verdict.INCOMPLETE, [f"{file}: no lcov record"], []
+        return verdict.INCOMPLETE, [f"{file}: no lcov record"], [], False
     return _evaluate(ctx, file, listed)
 
 
 def _file_details(outcomes: dict) -> dict:
     """Return the per-file part of the details."""
-    return {file: {"status": status, "functions": found} for file, (status, _, found) in outcomes.items()}
+    return {file: {"status": item[0], "functions": item[2]} for file, item in outcomes.items()}
 
 
 def _all_reasons(outcomes: dict) -> list[str]:
     """Return the reasons of every file in file order."""
-    return list(chain.from_iterable(reasons for _, reasons, _ in outcomes.values()))
+    return list(chain.from_iterable(item[1] for item in outcomes.values()))
 
 
-def _decide_valid(ctx: _Ctx) -> dict:
-    """Decide when the evidence is valid."""
+def _decide_valid(ctx: _Ctx) -> tuple[dict, bool]:
+    """Decide when evidence is valid and report whether it is reusable."""
     outcomes = {file: _file_result(ctx, file) for file in ctx.files}
-    status = verdict.combine(status for status, _, _ in outcomes.values())
-    return verdict.gate(status, _all_reasons(outcomes), {"files": _file_details(outcomes)})
+    status = verdict.combine(item[0] for item in outcomes.values())
+    reusable = not ctx.zero and any(item[2] for item in outcomes.values()) and all(item[3] for item in outcomes.values())
+    result = verdict.gate(status, _all_reasons(outcomes), {"files": _file_details(outcomes)})
+    return result, reusable
 
 
 def _incomplete(files: list, reasons: list[str]) -> dict:
@@ -277,8 +285,12 @@ def _evidence_reasons(records: dict | None, stderr: str, fresh: bool) -> list[st
 
 def decide(files: list, functions: dict, entries: list, records: dict | None, stderr: str, fresh: bool) -> dict:
     """Return the gate 1 result for the changed files."""
+    return assess(files, functions, entries, records, stderr, fresh)[0]
+
+def assess(files: list, functions: dict, entries: list, records: dict | None, stderr: str, fresh: bool) -> tuple[dict, bool]:
+    """Return the gate 1 result and whether its evidence can be reused."""
     reasons = _evidence_reasons(records, stderr, fresh)
     if reasons:
-        return _incomplete(files, reasons)
+        return _incomplete(files, reasons), False
     zero = records is None
     return _decide_valid(_Ctx(files, functions, entries, {} if zero else records, zero))

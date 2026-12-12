@@ -35,6 +35,28 @@ def line(name="f", ns="S", cx="4", cov="99.5025", crap="4.0"):
 def framed(*rows):
     return "{:entries [\n" + "".join(row + "\n" for row in rows) + "]}\n"
 
+@pytest.mark.parametrize("first_cov, second_cov, expected_reusable", [("0.0", "100.0", True), ("100.0", "0.0", False)])
+def test_coverage_pairing_controls_reuse(first_cov, second_cov, expected_reusable):
+    functions = {"a.py": [fn("f", 4, 1, 2), fn("f", 2, 3, 4)]}
+    entries = [entry("f", 4, first_cov), entry("f", 2, second_cov)]
+    records = lcov.parse("SF:a.py\nDA:1,0\nDA:2,0\nDA:3,1\nDA:4,1\nend_of_record\n")
+    result, reusable = gate1.assess(["a.py"], functions, entries, records, "", True)
+    assert result["status"] == verdict.FAIL
+    assert reusable is expected_reusable
+    assert ("a.py: f: stored coverage pairing differs" in result["reasons"]) is (not expected_reusable)
+
+
+def test_no_data_is_not_reusable_and_keeps_verdict():
+    result, reusable = gate1.assess(["a.py"], {"a.py": [fn(cx=2)]}, [entry(cx=2, cov="0.0")], None, BOTH, True)
+    assert result["status"] == verdict.PASS
+    assert reusable is False
+
+
+def test_empty_inventory_with_lcov_is_not_reusable():
+    result, reusable = gate1.assess(["a.py"], {"a.py": []}, [], HALF, "", True)
+    assert result["status"] == verdict.NOT_APPLICABLE
+    assert reusable is False
+
 
 QUOTE = chr(34)
 BACKSLASH = chr(92)

@@ -128,6 +128,9 @@ def check(facts):
 def _run(command, env=None):
     """Run a command with a time limit; None when it cannot start or runs too long."""
     try:
+        # Why: every caller checks its launch input first (identifier name, existing interpreter file,
+        # regular source file, existing .git directory); no shell, list argv, timeout set.
+        # ubs:ignore[python.taint.command]
         return subprocess.run(
             command, capture_output=True, text=True, errors="replace", timeout=TIMEOUT, env=env, check=False
         )
@@ -142,6 +145,8 @@ def _succeeded(result):
 def _git(folder, *args):
     """Git on exactly this folder: the git directory is named, so a parent repository is never found."""
     git_dir = folder / ".git"
+    if not git_dir.is_dir():
+        return None
     command = ["git", f"--git-dir={git_dir}", f"--work-tree={folder}", *args]
     return _run(command, {**os.environ, **GIT_ENV})
 
@@ -160,7 +165,11 @@ def clone_dirty(folder):
 
 def module_imports(interpreter, name):
     """Import in isolation (-I): the working folder and PYTHON variables cannot supply the module."""
-    return _succeeded(_run([interpreter, "-B", "-I", "-c", f"import {name}"]))
+    # Both launch inputs are checked first: the name must be one identifier, the interpreter an existing file.
+    if not name.isidentifier() or not os.path.isfile(interpreter):
+        return False
+    # -I ignores Python settings, not inherited credentials: only PATH is passed.
+    return _succeeded(_run([interpreter, "-B", "-I", "-c", f"import {name}"], {"PATH": os.defpath}))
 
 
 def folder_hashes(folder):
@@ -217,9 +226,10 @@ def _is_utf8(file):
 
 
 def _parses(interpreter, file):
-    if interpreter is None:
+    # The interpreter must be an existing file and the source a regular file before anything is launched.
+    if interpreter is None or not os.path.isfile(interpreter) or not file.is_file():
         return False
-    return _succeeded(_run([interpreter, "-B", "-I", "-c", PARSE_CODE, str(file)]))
+    return _succeeded(_run([interpreter, "-B", "-I", "-c", PARSE_CODE, str(file)], {"PATH": os.defpath}))
 
 
 def _inside_facts(top, resolved, interpreter):

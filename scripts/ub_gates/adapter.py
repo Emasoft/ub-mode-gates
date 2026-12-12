@@ -1,0 +1,828 @@
+"""Conservative orchestration of the pinned UB evidence gates."""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import sys
+from datetime import UTC, datetime
+from pathlib import Path, PurePosixPath
+
+from scripts.ub_gates import (
+    classify,
+    gate1,
+    gate2,
+    gate3,
+    lcov,
+    manifest,
+    preflight,
+    verdict,
+    workcopy,
+)
+
+MAX_BYTES = 200 * 1024 * 1024
+SECONDS = 600
+WORKERS = 1
+GRANTS = ("project_python", "collection", "baseline", "crapper_coverage", "mutation_sweep")
+_COLLECTED = re.compile(r"^\s*(\d+)\s+tests? collected\b.*$")
+_NO_TESTS = re.compile(r"^\s*no tests collected\b.*$")
+
+
+def _gate(status, reason):
+    return verdict.gate(status, [reason], {})
+
+
+def _incomplete(reason):
+    return {name: _gate(verdict.INCOMPLETE, reason) for name in ("g1", "g2", "g3")}
+
+
+def _normalize(root, paths):
+    base = root.resolve(strict=True)
+    normalized = []
+    for raw in paths:
+        if not isinstance(raw, str) or not raw or raw.startswith("-"):
+            raise ValueError(f"invalid changed path: {raw!r}")
+        candidate = Path(raw)
+        if not candidate.is_absolute() and ".." in PurePosixPath(raw).parts:
+            raise ValueError(f"unsafe changed path: {raw}")
+        target = candidate if candidate.is_absolute() else base / candidate
+        target = target.resolve(strict=False)
+        if not target.is_relative_to(base):
+            raise ValueError(f"changed path lies outside the root: {raw}")
+        if target.exists() and not target.is_file():
+            raise ValueError(f"changed path is not a regular file: {raw}")
+        relative = target.relative_to(base).as_posix()
+        if not relative or relative.startswith("-"):
+            raise ValueError(f"invalid canonical changed path: {relative!r}")
+        normalized.append(relative)
+    return sorted(set(normalized))
+
+
+def _inventory(root, changed):
+    try:
+        found = {item[0] for item in workcopy.entries(root)}
+    except (OSError, ValueError, workcopy.WorkcopyError) as error:
+        return [f"project inventory failed: {error}"], []
+    missing = sorted(set(changed) - found)
+    return ([f"{name}: requested path missing from inventory; deletions are not authenticated" for name in missing], found)
+
+
+def _limits(raw):
+    limits = dict(raw or {})
+    allowed = set(GRANTS) | {f"allow_{name}" for name in GRANTS} | {"max_bytes", "seconds", "max_workers"}
+    if set(limits) - allowed:
+        raise ValueError("unsupported adapter limits or grant keys")
+    for name in GRANTS:
+        short = f"allow_{name}"
+        if name in limits and short in limits and limits[name] is not limits[short]:
+            raise ValueError(f"conflicting grants for {name}")
+        if short in limits and name not in limits:
+            limits[name] = limits[short]
+        limits.pop(short, None)
+    limits.setdefault("max_bytes", MAX_BYTES)
+    limits.setdefault("seconds", SECONDS)
+    limits.setdefault("max_workers", WORKERS)
+    if type(limits["max_bytes"]) is not int or not 1 <= limits["max_bytes"] <= 4 * 1024**3:
+        raise ValueError("max_bytes must be from 1 through 4 GiB")
+    if type(limits["seconds"]) is not int or not 1 <= limits["seconds"] <= SECONDS:
+        raise ValueError("seconds must be from 1 through 600")
+    if type(limits["max_workers"]) is not int or limits["max_workers"] != WORKERS:
+        raise ValueError("max_workers must be exactly 1")
+    return limits
+
+
+def _copy_plan(root, limits):
+    found = workcopy.entries(root)
+    plan = workcopy.plan(found, limits)
+    return found, plan
+
+
+def _present(folder, files):
+    base = Path(folder).resolve()
+    for name in files:
+        if not name or name.startswith("-") or PurePosixPath(name).is_absolute() or ".." in PurePosixPath(name).parts:
+            return False
+        item = base / name
+        try:
+            if not item.is_file() or not item.resolve().is_relative_to(base):
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def _digest(folder, files):
+    result = {}
+    for name in files:
+        item = Path(folder) / name
+        result[name] = hashlib.sha256(item.read_bytes()).hexdigest()
+    return result
+
+
+def _changed_inputs(folder, files, before):
+    try:
+        return _digest(folder, files) != before
+    except OSError:
+        return True
+
+
+def _environment(tools_root):
+    root = Path(tools_root).resolve()
+    bindir = root / preflight.TOOL_PYTHON
+    home = root / preflight.GRAMMAR_DIR
+    # These two stop a nested pytest or Python run from writing persistent cache artifacts.
+    return {
+        "PATH": os.pathsep.join([str(bindir.parent), *os.defpath.split(os.pathsep)]),
+        "HOME": str(home),
+        "XDG_CACHE_HOME": str(home),
+        "PYTEST_ADDOPTS": "-p no:cacheprovider",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+
+def _tool_command(tools_root, module, *args):
+    python = Path(tools_root).resolve() / preflight.TOOL_PYTHON
+    return [str(python), "-B", "-I", "-m", module, *args]
+
+def _require_regular(mode):
+    if not stat.S_ISREG(mode):
+        raise ValueError("coverage entries must be regular files")
+
+def _optional_directory(path):
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISDIR(mode):
+        raise ValueError("coverage roots must be real directories")
+    return True
+
+
+def _coverage_entry(item, pending, matches):
+    mode = item.lstat().st_mode
+    if item.name == "lcov.info":
+        _require_regular(mode)
+        matches.append(item)
+    elif stat.S_ISDIR(mode):
+        pending.append(item)
+    else:
+        _require_regular(mode)
+
+
+def _coverage_reports(base):
+    if not _optional_directory(base):
+        return []
+    pending = [base]
+    matches = []
+    # lstat surfaces metadata errors while enumerating entries.
+    for folder in pending:
+        for item in folder.iterdir():
+            _coverage_entry(item, pending, matches)
+    return matches
+
+
+def _coverage_bytes(folder):
+    root = Path(folder).resolve()
+    target = root / "target"
+    _optional_directory(target)
+    # The second tree may override the canonical target coverage report.
+    matches = [*_coverage_reports(target / "coverage"), *_coverage_reports(root / "coverage")]
+    if not matches:
+        return None
+    expected = root / "target/coverage/python/lcov.info"
+    if matches != [expected]:
+        raise ValueError("expected exactly one canonical LCOV report")
+    return expected.read_bytes()
+def _coverage_digest(folder):
+    report = _coverage_bytes(folder)
+    if report is None:
+        raise ValueError("verified coverage report is absent")
+    return hashlib.sha256(report).hexdigest()
+
+
+def _observe(folder):
+    try:
+        table = workcopy.snapshot()
+        remaining = workcopy.leftovers(table, folder)
+    except (OSError, workcopy.WorkcopyError) as error:
+        return "", f"process snapshot failed: {error}"
+    return table, f"work-copy processes remain after subprocess: {remaining}" if remaining else None
+
+
+def _run(command, folder, env, seconds, sources=()):
+    if not _present(folder, sources):
+        return None, "candidate input missing before subprocess", False
+    try:
+        before = _digest(folder, sources)
+        result = workcopy.run(command, folder, env, seconds)
+    except (OSError, ValueError, workcopy.WorkcopyError) as error:
+        return None, f"subprocess could not be verified: {error}", False
+    _table, problem = _observe(folder)
+    changed = not _present(folder, sources) or _changed_inputs(folder, sources, before)
+    if changed:
+        return result, "candidate input changed during subprocess", True
+    return result, problem, False
+
+
+def _sealed_run(seal, command, folder, env, seconds, sources=(), output_files=(), output_dirs=()):
+    """Launch one runner inside a Seal, declaring exactly what it may add.
+
+    The declarations are mandatory at both boundaries: proof of absence before
+    the launch, and the same list after it. The re-check runs in a finally so a
+    runner that raises or reports a timeout still leaves the tree verified, and
+    a latched drift replaces that runner exception because unusable evidence
+    must never reach the caller looking like an ordinary runner failure.
+    """
+    declarations = {"allowed_files": output_files, "allowed_dirs": output_dirs}
+    seal.before(**declarations)
+    try:
+        return _run(command, folder, env, seconds, sources)
+    finally:
+        seal.check(**declarations)
+
+
+def _mutation_path(namespace):
+    """The exact `.metrics/mutate` EDN path of one mutator namespace.
+
+    The mutator names its snapshot file from the namespace it read out of the
+    source, so the adapter must derive the same path from that verified record
+    rather than from a filename guess. `::` and backslash separators are folded
+    to `/` and every segment is refused if empty or a traversal, so a namespace
+    can never widen or escape the declared evidence root.
+    """
+    segments = namespace.replace("\\", "/").replace("::", "/").split("/")
+    if any(part in ("", ".", "..") for part in segments):
+        raise ValueError(f"unsafe mutation namespace: {namespace!r}")
+    return ".metrics/mutate/" + "/".join(segments) + ".edn"
+
+
+def _mutation_files(functions, sources):
+    """The exact `.metrics/mutate` EDN paths of every swept source, from the helper namespaces.
+
+    Records come from the verified functions helper output, keyed by changed
+    file, because that is the only namespace evidence the mutator itself read.
+    A file with an empty function list declares nothing and is valid; a missing
+    or malformed record, or two namespaces collapsing onto one path, is
+    refused. A repeated namespace yields exactly one declaration.
+    """
+    declarations = {}
+    for file in sources:
+        records = functions.get(file)
+        if records is None:
+            raise ValueError(f"functions helper has no records for {file}")
+        for record in records:
+            if not isinstance(record, dict):
+                raise ValueError(f"functions helper record is not an object: {file}")
+            namespace = record.get("namespace")
+            if not isinstance(namespace, str) or not namespace:
+                raise ValueError(f"functions helper record has no namespace: {file}")
+            path = _mutation_path(namespace)
+            previous = declarations.get(path)
+            if previous is not None and previous != namespace:
+                raise ValueError(f"namespaces {previous!r} and {namespace!r} map to one mutation path: {path}")
+            declarations[path] = namespace
+    return tuple(sorted(declarations))
+
+
+def _copy_seal(root, folder, plan, limits):
+    """Reference the exact tree the fill will produce, before it is produced.
+
+    The reference is taken from the source root over the planned copy list plus
+    the one synthetic virtualenv link workcopy.fill creates, so the check after
+    the fill compares the copy against a real snapshot. The Seal is minted here
+    but observes only after the fill: an empty folder cannot match a populated
+    reference. workcopy._venv is used, not re-derived, so the link text cannot
+    drift from the fill itself.
+    """
+    links = {}
+    name = workcopy._venv(root)
+    if name is not None:
+        links[name] = str(Path(root) / name)
+    sealed = manifest.expected(root, plan["copy"], limits["max_bytes"], links)
+    return manifest.Seal(folder, limits["max_bytes"], sealed)
+
+
+def _fill(root, folder, plan, limits):
+    """Fill the copy, then prove it equals the reference taken before the fill."""
+    seal = _copy_seal(root, folder, plan, limits)
+    workcopy.fill(root, folder, plan["copy"])
+    seal.check()
+    return seal
+
+
+def _sealed_read(seal, name):
+    """Re-verify the whole seal, then return one sealed evidence file bytes."""
+    seal.check()
+    return seal.read_bytes(name)
+
+
+def _sealed_bytes(seal, folder, name):
+    """Sealed bytes of one declared output, or None when the tool never wrote it.
+
+    Absence is decided by the filesystem before the seal is consulted: a
+    declared output the tool legitimately omits (crapper --no-coverage writes
+    no lcov report) must stay None instead of latching a drift. A present file
+    is always read through the seal, so its bytes are verified, and a symlink
+    or other non-regular leaf is refused rather than followed.
+    """
+    item = Path(folder) / name
+    try:
+        mode = item.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(mode):
+        raise ValueError(f"declared output is not a regular file: {name}")
+    return _sealed_read(seal, name)
+
+
+def _sealed_digest(seal, folder, name):
+    """Pairing check plus SHA-256 of one sealed coverage report.
+
+    `_coverage_bytes` still owns the pairing rule (exactly one canonical LCOV
+    report, no alternate override), so that guarantee is not lost when the
+    bytes move behind the seal; the digest itself is then taken from sealed
+    bytes, never from a second unverified read of the same path.
+    """
+    canonical = _coverage_bytes(folder)
+    data = _sealed_bytes(seal, folder, name)
+    if canonical is None or data is None:
+        raise ValueError(f"sealed coverage report is absent: {name}")
+    if canonical != data:
+        raise ValueError("sealed coverage report differs from the canonical pairing")
+    return hashlib.sha256(data).hexdigest()
+
+
+def _fresh(folder, name, started):
+    """True when one evidence file was modified after the launch began."""
+    try:
+        return (Path(folder) / name).stat().st_mtime > started
+    except OSError:
+        return False
+
+
+def _released(report, folder):
+    """Remove the work copy; a failed removal never hides the report it follows."""
+    try:
+        shutil.rmtree(folder)
+    except OSError as error:
+        reason = f"work copy cleanup failed: {error}"
+        pre = {"status": verdict.INCOMPLETE, "reasons": [*report["preflight"]["reasons"], reason]}
+        gates = {
+            name: verdict.gate(verdict.INCOMPLETE, [*item["reasons"], reason], item["details"])
+            for name, item in report["gates"].items()
+        }
+        return verdict.report(pre, gates, report["changed"], report["removed"], report["limits"])
+    return report
+
+
+def _collect_shape(output, folder):
+    node_ids, summaries = set(), []
+    for line in output.splitlines():
+        if not line.strip():
+            continue
+        match = _COLLECTED.fullmatch(line)
+        if match:
+            summaries.append(int(match[1]))
+        elif _NO_TESTS.fullmatch(line):
+            summaries.append(0)
+        elif "::" in line:
+            node_ids.add(line.strip())
+        else:
+            raise ValueError(f"unknown pytest collection output: {line!r}")
+    if len(summaries) != 1 or summaries[0] != len(node_ids):
+        raise ValueError(f"collection summary does not match {len(node_ids)} unique node IDs")
+    base = Path(folder).resolve()
+    paths = set()
+    for node in node_ids:
+        raw_path = node.partition("::")[0].strip()
+        path = Path(raw_path)
+        path = path if path.is_absolute() else base / path
+        resolved = path.resolve(strict=True)
+        if not resolved.is_relative_to(base) or not resolved.is_file():
+            raise ValueError(f"collected node is outside the work copy: {node}")
+        paths.add(resolved.relative_to(base).as_posix())
+    return paths
+
+
+def _json_output(output):
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"helper output is invalid JSON: {error}") from error
+    if not isinstance(value, dict):
+        raise TypeError("helper output is not one JSON object")
+    return value
+
+
+def _helper(tools_root, folder, command, files):
+    helper = Path(__file__).with_name("toolside.py")
+    interpreter = str(Path(tools_root) / preflight.TOOL_PYTHON)
+    return [interpreter, "-B", "-I", str(helper), command, str(folder), *files]
+
+
+def _denied(grants):
+    return [f"policy: {name} grant is not exactly true" for name in GRANTS if grants.get(name) is not True]
+
+
+def _preflight(root, changed, tools_root, grants):
+    if grants.get("project_python") is not True:
+        return {"status": verdict.INCOMPLETE, "reasons": ["policy: project_python grant is not exactly true"]}
+    try:
+        facts = preflight.collect(root, changed, tools_root, True)
+        reasons = preflight.check(facts)
+    except (OSError, ValueError, KeyError) as error:
+        reasons = [f"preflight evidence failed: {error}"]
+    return {"status": verdict.INCOMPLETE if reasons else verdict.PASS, "reasons": reasons}
+
+
+def _failed_report(pre, changed, reason, limits, removed=()):
+    return verdict.report(pre, _incomplete(reason), changed, removed, limits)
+
+
+def _collect(folder, changed, interpreter, env, limits, seal):
+    command = [interpreter, "-B", "-m", "pytest", "--collect-only", "-q"]
+    result, issue, _modified = _sealed_run(seal, command, folder, env, limits["seconds"], changed)
+    if issue:
+        return None, issue
+    code, output, timed_out = result
+    if timed_out or code != 0:
+        return None, f"pytest collection failed (exit {code}, timeout={timed_out}): {output}"
+    try:
+        return _collect_shape(output, folder), None
+    except (OSError, ValueError) as error:
+        return None, str(error)
+
+
+def _baseline(folder, interpreter, env, limits, changed, seal):
+    result, issue, _modified = _sealed_run(seal, [interpreter, "-B", "-m", "pytest"], folder, env,
+                                           limits["seconds"], changed)
+    if issue:
+        return verdict.INCOMPLETE, issue
+    code, output, timed_out = result
+    if timed_out:
+        return verdict.INCOMPLETE, f"baseline timed out: {output}"
+    if code:
+        return verdict.FAIL, f"baseline failed with exit {code}: {output}"
+    return verdict.PASS, ""
+
+
+def _classify(changed, collected):
+    buckets = classify.split(changed, collected)
+    return buckets, buckets["sources"]
+
+
+def _tool_result(folder, command, files, tools_root, limits, seal, guard=()):
+    if files and not _present(folder, files):
+        raise ValueError("candidate input missing before helper launch")
+    if guard and not _present(folder, guard):
+        raise ValueError("candidate input missing before helper launch")
+    guarded = sorted(set(guard) | set(files))
+    result, issue, _modified = _sealed_run(seal, _helper(tools_root, folder, command, files), folder,
+                                           _environment(tools_root), limits["seconds"], guarded)
+    if issue:
+        raise ValueError(issue)
+    code, output, timed_out = result
+    if code or timed_out:
+        raise ValueError(f"{command} helper failed (exit {code}, timeout={timed_out}): {output}")
+    parsed = _json_output(output)
+    if command == "functions" and (not isinstance(parsed, dict) or set(parsed) != set(files)):
+        raise ValueError("functions helper output does not match requested files")
+    if command == "walk":
+        if set(parsed) != {"files"} or not isinstance(parsed["files"], list):
+            raise TypeError("walk helper output has no file list")
+        if any(not isinstance(item, str) or item.startswith("-") or PurePosixPath(item).is_absolute() or ".." in PurePosixPath(item).parts for item in parsed["files"]):
+            raise ValueError("walk helper output contains an unsafe path")
+    return parsed
+
+
+def _g1(folder, sources, tools_root, limits, grant, seal):
+    """Crapper evidence, read back from sealed bytes only.
+
+    Outputs declared exactly: the crapper EDN, the lcov report and its
+    .coverage data file. The seal re-check after the launch is what makes the
+    bytes trusted; freshness still comes from the mtimes the gate compares.
+    The second return value is the reusable (digest, functions) pair the
+    mutation gate needs, or None when the verdict is not reusable.
+    """
+    declarations = (".metrics/crap.edn", "target/coverage/python/lcov.info",
+                    "target/coverage/python/.coverage")
+    if not sources:
+        return _gate(verdict.NOT_APPLICABLE, "no changed Python source files"), None
+    if grant is not True:
+        return _gate(verdict.INCOMPLETE, "policy: crapper coverage grant is not exactly true"), None
+    if not _present(folder, sources):
+        return _gate(verdict.INCOMPLETE, "candidate input missing before crapper"), None
+    started = datetime.now(UTC).timestamp()
+    result, issue, _modified = _sealed_run(seal, _tool_command(tools_root, "crapper", "--threshold", "10", *sources),
+                                           folder, _environment(tools_root), limits["seconds"], sources,
+                                           output_files=declarations)
+    if issue:
+        return _gate(verdict.INCOMPLETE, issue), None
+    code, output, timed_out = result
+    if timed_out or code not in (0, 2):
+        return _gate(verdict.INCOMPLETE, f"crapper failed (exit {code}, timeout={timed_out}): {output}"), None
+    records, report_digest, coverage_fresh = None, None, False
+    try:
+        report_bytes = _sealed_bytes(seal, folder, "target/coverage/python/lcov.info")
+        if report_bytes is not None:
+            report_digest = hashlib.sha256(report_bytes).hexdigest()
+            records = lcov.parse(report_bytes.decode("utf-8"))
+            coverage_fresh = _fresh(folder, "target/coverage/python/lcov.info", started)
+            coverage_fresh = coverage_fresh and all(name in records or str((Path(folder) / name).resolve()) in records for name in sources)
+        functions = _tool_result(folder, "functions", sources, tools_root, limits, seal)
+        entry_bytes = _sealed_bytes(seal, folder, ".metrics/crap.edn")
+        if entry_bytes is None:
+            raise ValueError("missing crapper .metrics/crap.edn evidence")
+        entries = gate1.parse_entries(entry_bytes.decode("utf-8"))
+        evidence_fresh = _fresh(folder, ".metrics/crap.edn", started) and (coverage_fresh or (report_bytes is None and gate1._zero_data(output)))
+        result_gate, reusable = gate1.assess(sources, functions, entries, records, output, evidence_fresh)
+        reuse = (report_digest, functions) if reusable and report_digest is not None else None
+        return result_gate, reuse
+    except (OSError, ValueError, RecursionError, TypeError, KeyError) as error:
+        return _gate(verdict.INCOMPLETE, f"crapper evidence invalid: {error}"), None
+
+
+def _g2(folder, sources, tools_root, limits, grant, seal):
+    """Dryer evidence; the helpers only read, so nothing is declared."""
+    if not sources:
+        return _gate(verdict.NOT_APPLICABLE, "no changed Python source files")
+    if grant is not True:
+        return _gate(verdict.INCOMPLETE, "policy: dryer scan grant is not exactly true")
+    try:
+        walked = _tool_result(folder, "walk", [], tools_root, limits, seal, sources)["files"]
+        if not _present(folder, [*sources, *walked]):
+            raise ValueError("walked candidate input missing before helper launch")
+        plan = gate2.selection(sources, walked)
+        result = _tool_result(folder, "duplicates", plan["scan"], tools_root, limits, seal, sources)
+        return gate2.decide(sources, plan, result)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return _gate(verdict.INCOMPLETE, f"dryer evidence invalid: {error}")
+
+
+def _snapshots(folder, seal):
+    """Mutation EDN snapshots read through the seal, or none when absent.
+
+    Only declared EDN files are present after a sealed sweep; any other entry
+    under the evidence root would already have latched drift, so the walk here
+    cannot be used to smuggle unverified bytes, and every file it returns was
+    re-verified by _sealed_read. A pre-existing root with no declared output is
+    an error: the sweep was required to start from clean storage.
+    """
+    directory = Path(folder) / ".metrics/mutate"
+    if directory.is_symlink():
+        raise OSError("mutation evidence root is a symlink")
+    if not directory.exists():
+        return {}, True
+    if not directory.is_dir():
+        raise OSError("mutation evidence path is not a directory")
+    snapshots = {}
+    for item in directory.rglob("*.edn"):
+        if not item.is_file() or item.is_symlink():
+            raise OSError(f"unsafe mutation evidence path: {item.name}")
+        relative = item.relative_to(folder).as_posix()
+        snapshots[relative] = _sealed_read(seal, relative).decode("utf-8")
+    return snapshots, True
+
+
+def _qualify_mutation_kills(result):
+    """Downgrade PASS when reported kills cannot be told from timeouts or failed launches.
+
+    Pinned mutator _execute (workers.py) returns "killed" for
+    `result.timed_out or result.code != 0`, so an infrastructure timeout or a
+    failed launch is recorded exactly like a genuinely failing test. A nonzero
+    killed count therefore never proves a test killed a mutant: the count moves
+    to unverified_kills, and only a PASS resting on it becomes INCOMPLETE. FAIL
+    and INCOMPLETE already rest on independent evidence and keep their status
+    and red counts untouched.
+    """
+    reason = "Mutator does not distinguish test failures from timeouts or failed launches"
+    moved = False
+    for detail in result.get("details", {}).get("files", {}).values():
+        if detail.get("killed", 0) > 0:
+            detail["unverified_kills"] = detail["killed"]
+            detail["killed"] = 0
+            detail["reasons"].append(reason)
+            if detail.get("status") == verdict.PASS:
+                detail["status"] = verdict.INCOMPLETE
+            moved = True
+    if moved:
+        result["reasons"].append(reason)
+        if result.get("status") == verdict.PASS:
+            result["status"] = verdict.INCOMPLETE
+    return result
+
+
+def _g3(folder, sources, tools_root, limits, grants, baseline, reuse, seal):
+    """Mutation evidence behind the seal, with exact per-source EDN declarations.
+
+    Scan writes nothing; the sweep writes one EDN per swept namespace plus, for
+    --max-workers 1, nothing under target/mutation-workers. The sweep may also
+    leave an empty target/mutation-workers behind, so that directory and every
+    parent are declared; an empty directory admits no children, and every child
+    would be an undeclared entry the seal rejects one by one. The declared EDN
+    files come from the functions helper namespaces carried with the reusable
+    G1 digest, never from a filename guess.
+    """
+    if not sources:
+        return _gate(verdict.NOT_APPLICABLE, "no changed Python source files")
+    refused = [name for name in sources if classify.refused(name)]
+    if refused:
+        return _gate(verdict.INCOMPLETE, "mutation tool refuses test-like source paths; rename: " + ", ".join(refused))
+    if grants.get("mutation_sweep") is not True:
+        return _gate(verdict.INCOMPLETE, "policy: mutation sweep grant is not exactly true")
+    if baseline != verdict.PASS:
+        return _gate(verdict.INCOMPLETE, "independent full baseline is not green")
+    if reuse is None:
+        return _gate(verdict.INCOMPLETE, "verified fresh coverage is required for --use-existing-coverage")
+    if not _present(folder, sources):
+        return _gate(verdict.INCOMPLETE, "candidate input missing before mutator")
+    try:
+        coverage_digest, functions = reuse
+        if _sealed_digest(seal, folder, "target/coverage/python/lcov.info") != coverage_digest:
+            raise ValueError("verified coverage input changed before mutation scan")
+        declarations = _mutation_files(functions, sources)
+        scan_cmd = _tool_command(tools_root, "mutator", "--scan", *sources)
+        scan, issue, _modified = _sealed_run(seal, scan_cmd, folder, _environment(tools_root),
+                                             limits["seconds"], sources)
+        if issue:
+            return _gate(verdict.INCOMPLETE, issue)
+        if scan[0] != 0 or scan[2]:
+            return _gate(verdict.INCOMPLETE, f"mutator scan failed (exit {scan[0]}, timeout={scan[2]}): {scan[1]}")
+        before = datetime.now(UTC)
+        metrics = Path(folder) / ".metrics/mutate"
+        if metrics.is_symlink():
+            raise ValueError("mutation storage root is a symlink")
+        if metrics.exists() and any(metrics.iterdir()):
+            raise ValueError("mutation storage is not clean before sweep")
+        if not _present(folder, sources):
+            raise ValueError("candidate input missing before sweep")
+        if _sealed_digest(seal, folder, "target/coverage/python/lcov.info") != coverage_digest:
+            raise ValueError("verified coverage input changed after mutation scan")
+        sweep_cmd = _tool_command(tools_root, "mutator", "--mutate-all", "--use-existing-coverage", "--max-workers", str(limits["max_workers"]), *sources)
+        sweep, issue, _modified = _sealed_run(seal, sweep_cmd, folder, _environment(tools_root),
+                                              limits["seconds"], sources,
+                                              output_files=declarations,
+                                              output_dirs=("target/mutation-workers",))
+        after = datetime.now(UTC)
+        if issue:
+            return _gate(verdict.INCOMPLETE, issue)
+        if _sealed_digest(seal, folder, "target/coverage/python/lcov.info") != coverage_digest:
+            return _gate(verdict.INCOMPLETE, "verified coverage input changed during mutation sweep")
+        snapshots, clean = _snapshots(folder, seal)
+        decision = gate3.decide(
+            sources, scan, sweep, snapshots, (before, after), clean)
+        return _qualify_mutation_kills(decision)
+    except (OSError, ValueError, UnicodeError) as error:
+        return _gate(verdict.INCOMPLETE, f"mutation evidence invalid: {error}")
+
+
+def _run_gates(folder, changed, collected, tools_root, limits, grants, baseline, seal):
+    """Run every applicable gate; a sealed drift is raised to the run boundary."""
+    buckets, sources = _classify(changed, collected)
+    python_sources = [name for name in sources if name.endswith(".py")]
+    coverage_grant = grants.get("crapper_coverage")
+    if coverage_grant is True:
+        g1, reuse = _g1(folder, python_sources, tools_root, limits, coverage_grant, seal)
+    else:
+        g1, reuse = _gate(verdict.INCOMPLETE, "policy: crapper coverage grant is not exactly true"), None
+    if buckets["none"] and not python_sources:
+        gates = {name: _gate(verdict.NOT_APPLICABLE, "no applicable changed source") for name in ("g1", "g2", "g3")}
+    else:
+        g2 = _g2(folder, python_sources, tools_root, limits, True, seal)
+        g3 = _g3(folder, python_sources, tools_root, limits, grants, baseline, reuse, seal)
+        gates = {"g1": g1, "g2": g2, "g3": g3}
+    return _with_unsupported(gates, buckets["others"]) if buckets["others"] else gates
+def _with_unsupported(gates, files):
+    reason = "unsupported changed source language: " + ", ".join(files)
+    for name in ("g1", "g2", "g3"):
+        item = gates[name]
+        details = dict(item["details"])
+        details["unsupported_sources"] = list(files)
+        gates[name] = verdict.gate(
+            verdict.combine((item["status"], verdict.INCOMPLETE)),
+            [*item["reasons"], reason],
+            details,
+        )
+    return gates
+
+
+def _evidence(root, changed, tools_root, limits, holder):
+    """Produce the report inside one copy; the holder carries what cleanup needs."""
+    grants = {name: limits.get(name) for name in GRANTS}
+    pre = {"status": verdict.INCOMPLETE, "reasons": []}
+    root, tools_root = Path(root), Path(tools_root)
+    normalized = _normalize(root, changed)
+    holder["normalized"] = normalized
+    if not normalized:
+        pre["reasons"] = ["changed path list is empty"]
+        return _failed_report(pre, [], pre["reasons"][0], limits)
+    missing, _found = _inventory(root, normalized)
+    if missing:
+        pre = {"status": verdict.INCOMPLETE, "reasons": missing}
+        return _failed_report(pre, normalized, missing[0], limits)
+    pre = _preflight(root, normalized, tools_root, grants)
+    if pre["status"] != verdict.PASS:
+        return verdict.report(pre, _incomplete("preflight did not pass"), normalized, [], limits)
+    _entries, plan = _copy_plan(root, limits)
+    holder["removed"] = plan["removed"]
+    if plan["reasons"]:
+        pre = {"status": verdict.INCOMPLETE, "reasons": plan["reasons"]}
+        return _failed_report(pre, normalized, plan["reasons"][0], limits, plan["removed"])
+    folder = workcopy.make(workcopy.WORK_PARENT)
+    holder["folder"] = folder
+    seal = _copy_seal(root, folder, plan, limits)
+    workcopy.fill(root, folder, plan["copy"])
+    seal.check()
+    # Hand the verified seal to run(): a report built from this filled copy is
+    # only readable while the same seal still holds, so the caller re-checks it
+    # after _evidence returns instead of trusting an unsealed report.
+    holder["seal"] = seal
+    if not _present(folder, normalized):
+        return _failed_report(pre, normalized, "candidate input missing from work copy", limits, plan["removed"])
+    interpreter = preflight.project_interpreter(Path(folder))
+    if interpreter is None:
+        return _failed_report(pre, normalized, preflight.INTERPRETER_REASON, limits, plan["removed"])
+    env = _environment(tools_root)
+    if grants.get("collection") is True:
+        collected, collection_issue = _collect(folder, normalized, interpreter, env, limits, seal)
+    else:
+        collected, collection_issue = set(), "policy: collection grant is not exactly true"
+    if grants.get("baseline") is True:
+        baseline_status, baseline_reason = _baseline(folder, interpreter, env, limits, normalized, seal)
+    else:
+        baseline_status, baseline_reason = verdict.INCOMPLETE, "policy: baseline grant is not exactly true"
+    if collection_issue:
+        gates = _incomplete(collection_issue)
+        if baseline_status == verdict.FAIL:
+            gates["g3"] = _gate(verdict.FAIL, baseline_reason)
+        return verdict.report(pre, gates, normalized, plan["removed"], limits)
+    gates = _run_gates(folder, normalized, collected, tools_root, limits, grants, baseline_status, seal)
+    if baseline_status == verdict.FAIL:
+        gates["g3"] = _gate(verdict.FAIL, baseline_reason)
+    elif baseline_status == verdict.INCOMPLETE:
+        gates["g3"] = _gate(verdict.INCOMPLETE, baseline_reason)
+    return verdict.report(pre, gates, normalized, plan["removed"], limits)
+
+
+def run(root, changed, tools_root, limits):
+    """Run only explicitly granted evidence steps in a bounded disposable copy.
+
+    One Seal covers the whole copy: it is referenced from the source root over
+    the planned fill (virtualenv link included), verified right after the fill,
+    and then re-verified around every one of the six launches and before every
+    copy-derived report is read. A latched drift therefore cannot be laundered:
+    it aborts as all gates INCOMPLETE with the FIRST reason and the same removed
+    list, and it never reuses evidence from a producer that failed or drifted.
+    A failed cleanup is reported separately and still keeps that first reason.
+    """
+    try:
+        limits = _limits(limits)
+    except (ValueError, TypeError, KeyError) as error:
+        limits = {"max_bytes": MAX_BYTES, "seconds": SECONDS, "max_workers": WORKERS}
+        return _failed_report({"status": verdict.INCOMPLETE, "reasons": [str(error)]}, [], str(error), limits)
+    holder = {"folder": None, "removed": [], "normalized": [], "seal": None}
+    try:
+        report = _evidence(root, changed, tools_root, limits, holder)
+        # Every success and early report return above derives from the filled
+        # copy; re-verify the same seal before the report may escape, so a drift
+        # that latched during the final gate read discards the report here.
+        if holder["seal"] is not None:
+            holder["seal"].check()
+    except manifest.DriftError as error:
+        report = verdict.report({"status": verdict.INCOMPLETE, "reasons": [str(error)]},
+                                _incomplete(str(error)), holder["normalized"], holder["removed"], limits)
+    except (OSError, ValueError, TypeError, KeyError, workcopy.WorkcopyError) as error:
+        report = verdict.report({"status": verdict.INCOMPLETE, "reasons": [f"adapter evidence unavailable: {error}"]},
+                                _incomplete(str(error)), holder["normalized"], holder["removed"], limits)
+    if holder["folder"] is not None:
+        report = _released(report, holder["folder"])
+    return report
+
+
+def _arguments(argv):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--root", required=True)
+    parser.add_argument("--tools-root", default=os.environ.get("UB_GATES_TOOLS", os.environ.get("CLAUDE_PLUGIN_DATA", "")))
+    parser.add_argument("--changed", action="append", default=[])
+    parser.add_argument("--max-bytes", type=int, default=MAX_BYTES)
+    parser.add_argument("--seconds", type=int, default=SECONDS)
+    parser.add_argument("--max-workers", type=int, default=WORKERS)
+    for name in GRANTS:
+        parser.add_argument(f"--allow-{name.replace(chr(95), chr(45))}", action="store_true")
+    return parser.parse_args(argv)
+
+
+def main(argv):
+    """Emit the machine-readable report and its policy exit code."""
+    args = _arguments(argv)
+    limits = {"max_bytes": args.max_bytes, "seconds": args.seconds, "max_workers": args.max_workers}
+    limits.update({name: getattr(args, f"allow_{name}") for name in GRANTS})
+    report = run(args.root, args.changed, args.tools_root, limits)
+    print(verdict.to_json(report))
+    return verdict.exit_code(report["verdict"])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

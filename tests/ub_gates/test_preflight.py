@@ -348,15 +348,21 @@ def test_succeeded(result, expected):
     assert preflight._succeeded(result) is expected
 
 
-def test_git_names_the_git_directory_and_cuts_every_outside_setting(monkeypatch):
+def test_git_names_the_git_directory_and_cuts_every_outside_setting(monkeypatch, tmp_path):
     calls = _fake_run(monkeypatch, None)
     monkeypatch.setenv("PREFLIGHT_MARK", "kept")
-    preflight._git(Path("/clone"), "status", "--porcelain")
+    (tmp_path / ".git").mkdir()
+    preflight._git(tmp_path, "status", "--porcelain")
     command, env = calls[0]
-    assert command == ["git", "--git-dir=/clone/.git", "--work-tree=/clone", "status", "--porcelain"]
+    assert command == ["git", f"--git-dir={tmp_path}/.git", f"--work-tree={tmp_path}", "status", "--porcelain"]
     assert env["GIT_CONFIG_GLOBAL"] == "/dev/null"
     assert env["GIT_CONFIG_NOSYSTEM"] == "1"
     assert env["PREFLIGHT_MARK"] == "kept"
+
+
+def test_git_without_a_git_directory_runs_nothing(monkeypatch, tmp_path):
+    _forbid_spawn(monkeypatch)
+    assert preflight._git(tmp_path, "status") is None
 
 
 # ---- clone_head and clone_dirty: faked git
@@ -442,8 +448,14 @@ def test_real_clone_dirty_with_an_untracked_file_is_true(clone, tmp_path):
 @pytest.mark.parametrize("result, expected", [(_done(0), True), (_done(1), False), (None, False)])
 def test_module_imports_runs_an_isolated_interpreter(monkeypatch, result, expected):
     calls = _fake_run(monkeypatch, result)
-    assert preflight.module_imports("/py/python", "json") is expected
-    assert calls == [(["/py/python", "-B", "-I", "-c", "import json"], None)]
+    assert preflight.module_imports(sys.executable, "json") is expected
+    assert calls == [([sys.executable, "-B", "-I", "-c", "import json"], {"PATH": os.defpath})]
+
+
+@pytest.mark.parametrize("interpreter, name", [("/no/such/python", "json"), (sys.executable, "json; evil()"), (sys.executable, "")])
+def test_module_imports_refuses_a_bad_interpreter_or_name(monkeypatch, interpreter, name):
+    _forbid_spawn(monkeypatch)
+    assert preflight.module_imports(interpreter, name) is False
 
 
 def test_real_module_imports_true():
@@ -619,8 +631,41 @@ def test_skip_part(relative, expected):
 @pytest.mark.parametrize("result, expected", [(_done(0), True), (_done(1), False), (None, False)])
 def test_parses_runs_an_isolated_interpreter_on_the_file(monkeypatch, tmp_path, result, expected):
     calls = _fake_run(monkeypatch, result)
-    assert preflight._parses("/py/python", tmp_path / "a.py") is expected
-    assert calls == [(["/py/python", "-B", "-I", "-c", preflight.PARSE_CODE, str(tmp_path / "a.py")], None)]
+    source = tmp_path / "a.py"
+    source.write_text("x = 1\n")
+    assert preflight._parses(sys.executable, source) is expected
+    assert calls == [([sys.executable, "-B", "-I", "-c", preflight.PARSE_CODE, str(source)], {"PATH": os.defpath})]
+
+
+def test_parses_refuses_a_missing_interpreter_or_a_non_file(monkeypatch, tmp_path):
+    _forbid_spawn(monkeypatch)
+    source = tmp_path / "a.py"
+    source.write_text("x = 1\n")
+    assert preflight._parses("/no/such/python", source) is False
+    assert preflight._parses(sys.executable, tmp_path / "missing.py") is False
+    assert preflight._parses(sys.executable, tmp_path) is False
+
+
+def test_launched_python_inherits_only_path(monkeypatch, tmp_path):
+    """Both Python launches pass PATH only at the process boundary: a parent marker and a bogus parent PATH must not reach them."""
+    monkeypatch.setenv("PREFLIGHT_PARENT_MARKER", "leaked")
+    monkeypatch.setenv("PATH", "/nonexistent/parent/path")
+    calls = []
+    source = tmp_path / "a.py"
+    source.write_text("x = 1\n")
+
+    def fake(command, **kwargs):
+        calls.append((command, kwargs["env"]))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake)
+    imported = preflight.module_imports(sys.executable, "json")
+    parsed = preflight._parses(sys.executable, source)
+    assert calls == [
+        ([sys.executable, "-B", "-I", "-c", "import json"], {"PATH": os.defpath}),
+        ([sys.executable, "-B", "-I", "-c", preflight.PARSE_CODE, str(source)], {"PATH": os.defpath}),
+    ]
+    assert imported is True and parsed is True
 
 
 def test_parses_without_interpreter_runs_nothing(monkeypatch, tmp_path):
