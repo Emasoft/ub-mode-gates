@@ -1299,3 +1299,27 @@ def test_fresh_is_false_for_a_missing_file_and_true_only_after_the_start(tmp_pat
 def test_coverage_facts_of_a_missing_report_are_four_empty_facts(tmp_path, monkeypatch):
     monkeypatch.setattr(adapter, "_sealed_bytes", lambda *_args: None)
     assert adapter._coverage_facts(tmp_path, ["x.py"], None, 0.0) == (None, None, None, False)
+
+
+@pytest.mark.parametrize("name, good, bad", [
+    ("max_bytes", [1, 4 * 1024**3], [0, 4 * 1024**3 + 1, True, "1", 1.0]),
+    ("seconds", [1, 600], [0, 601, True, "1"]),
+    ("max_workers", [1], [0, 2, True, "1"]),
+])
+def test_limits_accept_only_whole_numbers_inside_their_bounds(name, good, bad):
+    for value in good:
+        assert adapter._limits({name: value})[name] == value
+    for value in bad:
+        with pytest.raises(ValueError):
+            adapter._limits({name: value})
+
+
+def test_limits_fold_the_short_grant_keys_and_refuse_a_conflict_or_an_unknown_key():
+    assert adapter._limits({"allow_baseline": True})["baseline"] is True
+    assert "allow_baseline" not in adapter._limits({"allow_baseline": True})
+    assert adapter._limits({"baseline": True, "allow_baseline": True})["baseline"] is True
+    with pytest.raises(ValueError, match="conflicting grants for baseline"):
+        adapter._limits({"baseline": True, "allow_baseline": False})
+    with pytest.raises(ValueError, match="unsupported"):
+        adapter._limits({"surprise": 1})
+    assert adapter._limits(None)["max_workers"] == 1

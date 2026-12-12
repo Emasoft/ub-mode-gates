@@ -75,6 +75,16 @@ def _limits(raw):
     allowed = set(GRANTS) | {f"allow_{name}" for name in GRANTS} | {"max_bytes", "seconds", "max_workers"}
     if set(limits) - allowed:
         raise ValueError("unsupported adapter limits or grant keys")
+    _merge_grants(limits)
+    limits.setdefault("max_bytes", MAX_BYTES)
+    limits.setdefault("seconds", SECONDS)
+    limits.setdefault("max_workers", WORKERS)
+    _check_numbers(limits)
+    return limits
+
+
+def _merge_grants(limits):
+    """Fold each allow_<name> key into <name>; two different values for one grant are refused."""
     for name in GRANTS:
         short = f"allow_{name}"
         if name in limits and short in limits and limits[name] is not limits[short]:
@@ -82,16 +92,19 @@ def _limits(raw):
         if short in limits and name not in limits:
             limits[name] = limits[short]
         limits.pop(short, None)
-    limits.setdefault("max_bytes", MAX_BYTES)
-    limits.setdefault("seconds", SECONDS)
-    limits.setdefault("max_workers", WORKERS)
-    if type(limits["max_bytes"]) is not int or not 1 <= limits["max_bytes"] <= 4 * 1024**3:
+
+
+def _whole_in(value, low, high):
+    return type(value) is int and low <= value <= high
+
+
+def _check_numbers(limits):
+    if not _whole_in(limits["max_bytes"], 1, 4 * 1024**3):
         raise ValueError("max_bytes must be from 1 through 4 GiB")
-    if type(limits["seconds"]) is not int or not 1 <= limits["seconds"] <= SECONDS:
+    if not _whole_in(limits["seconds"], 1, SECONDS):
         raise ValueError("seconds must be from 1 through 600")
-    if type(limits["max_workers"]) is not int or limits["max_workers"] != WORKERS:
+    if not _whole_in(limits["max_workers"], WORKERS, WORKERS):
         raise ValueError("max_workers must be exactly 1")
-    return limits
 
 
 def _copy_plan(root, limits):
