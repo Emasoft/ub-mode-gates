@@ -852,3 +852,14 @@ def test_collect_of_an_empty_project_has_no_interpreter_and_imports_nothing(tmp_
     assert facts["imports"] == {"coverage": False, "pytest": False}
     assert facts["sources"] == []
     assert facts["grammar"] == {"expected": {}, "actual": {}}
+
+
+def test_changed_files_lists_untracked_and_staged_and_none_without_git(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "a b.py").write_text("x = 1\n")
+    (repo / "c.py").write_text("y = 2\n")
+    subprocess.run(["git", f"--git-dir={repo / '.git'}", f"--work-tree={repo}", "add", "c.py"], check=True)
+    assert preflight.changed_files(repo) == ["a b.py", "c.py"]
+    assert preflight.changed_files(tmp_path) is None

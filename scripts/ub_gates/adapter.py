@@ -806,6 +806,8 @@ def _arguments(argv):
     parser.add_argument("--root", required=True)
     parser.add_argument("--tools-root", default=os.environ.get("UB_GATES_TOOLS", os.environ.get("CLAUDE_PLUGIN_DATA", "")))
     parser.add_argument("--changed", action="append", default=[])
+    parser.add_argument("--changed-from-git", action="store_true",
+                        help="add every file git reports as changed or untracked in --root")
     parser.add_argument("--max-bytes", type=int, default=MAX_BYTES)
     parser.add_argument("--seconds", type=int, default=SECONDS)
     parser.add_argument("--max-workers", type=int, default=WORKERS)
@@ -819,7 +821,16 @@ def main(argv):
     args = _arguments(argv)
     limits = {"max_bytes": args.max_bytes, "seconds": args.seconds, "max_workers": args.max_workers}
     limits.update({name: getattr(args, f"allow_{name}") for name in GRANTS})
-    report = run(args.root, args.changed, args.tools_root, limits)
+    changed = list(args.changed)
+    if args.changed_from_git:
+        found = preflight.changed_files(Path(args.root))
+        if found is None:
+            reason = "git could not list the changed files"
+            report = _failed_report({"status": verdict.INCOMPLETE, "reasons": [reason]}, changed, reason, limits)
+            print(verdict.to_json(report))
+            return verdict.exit_code(report["verdict"])
+        changed = [*changed, *found]
+    report = run(args.root, changed, args.tools_root, limits)
     print(verdict.to_json(report))
     return verdict.exit_code(report["verdict"])
 

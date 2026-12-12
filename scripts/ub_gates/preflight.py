@@ -164,6 +164,27 @@ def clone_dirty(folder):
     return not _succeeded(result) or bool(result.stdout.strip())
 
 
+def changed_files(folder):
+    """Paths git reports as added, modified, renamed or untracked, sorted; None when git cannot say.
+
+    Why: the changed set is derived from the working tree, not typed by the caller (card UN00T1V6, T2).
+    A deleted file has nothing to check and is left out; a rename names its new path only.
+    """
+    result = _git(folder, "status", "--porcelain=v1", "-z", "-uall")
+    if not _succeeded(result):
+        return None
+    entries = result.stdout.split("\0")
+    paths = set()
+    index = 0
+    while index < len(entries) and entries[index]:
+        status, path = entries[index][:2], entries[index][3:]
+        # A rename or copy carries the old path as the next entry; skip it.
+        index += 2 if "R" in status or "C" in status else 1
+        if "D" not in status:
+            paths.add(path)
+    return sorted(paths)
+
+
 def module_imports(interpreter, name):
     """Import in isolation (-I): the working folder and PYTHON variables cannot supply the module."""
     # Both launch inputs are checked first: the name must be one identifier, the interpreter an existing file.
