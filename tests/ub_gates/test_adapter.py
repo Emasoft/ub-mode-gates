@@ -1246,3 +1246,56 @@ def test_crapper_launch_accepts_exit_zero_or_two_and_names_any_other_problem(
     assert (problem is not None) is failed
     assert problem == (issue or (f"crapper failed (exit {code}, timeout={timed_out}): out" if failed else None))
     assert started > 0 and result == (code, "out", timed_out)
+
+
+@pytest.mark.parametrize("name", ["", "-x.py", "/abs.py", "../up.py", "pkg/../up.py"])
+def test_present_refuses_an_unsafe_name(tmp_path, name):
+    (tmp_path / "x.py").write_text("x = 1\n")
+    assert adapter._present(tmp_path, ["x.py"]) is True
+    assert adapter._present(tmp_path, ["x.py", name]) is False
+
+
+def test_present_is_false_when_the_file_system_cannot_answer(tmp_path, monkeypatch):
+    (tmp_path / "x.py").write_text("x = 1\n")
+
+    def broken(_self):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(Path, "is_file", broken)
+    assert adapter._present(tmp_path, ["x.py"]) is False
+
+
+def test_changed_inputs_sees_a_change_a_deletion_and_no_change(tmp_path):
+    (tmp_path / "x.py").write_text("x = 1\n")
+    before = adapter._digest(tmp_path, ["x.py"])
+    assert adapter._changed_inputs(tmp_path, ["x.py"], before) is False
+    (tmp_path / "x.py").write_text("x = 2\n")
+    assert adapter._changed_inputs(tmp_path, ["x.py"], before) is True
+    (tmp_path / "x.py").unlink()
+    assert adapter._changed_inputs(tmp_path, ["x.py"], before) is True
+
+
+def test_run_reports_a_launch_that_cannot_be_verified(tmp_path, monkeypatch):
+    (tmp_path / "x.py").write_text("x = 1\n")
+
+    def broken(*_args):
+        raise OSError("no such program")
+
+    monkeypatch.setattr(adapter.workcopy, "run", broken)
+    result, issue, modified = adapter._run(["tool"], tmp_path, {}, 1, ["x.py"])
+    assert result is None and modified is False
+    assert issue == "subprocess could not be verified: no such program"
+
+
+def test_fresh_is_false_for_a_missing_file_and_true_only_after_the_start(tmp_path):
+    target = tmp_path / "e.edn"
+    assert adapter._fresh(tmp_path, "e.edn", 0.0) is False
+    target.write_text("{}\n")
+    stamp = target.stat().st_mtime
+    assert adapter._fresh(tmp_path, "e.edn", stamp - 1) is True
+    assert adapter._fresh(tmp_path, "e.edn", stamp + 1) is False
+
+
+def test_coverage_facts_of_a_missing_report_are_four_empty_facts(tmp_path, monkeypatch):
+    monkeypatch.setattr(adapter, "_sealed_bytes", lambda *_args: None)
+    assert adapter._coverage_facts(tmp_path, ["x.py"], None, 0.0) == (None, None, None, False)
