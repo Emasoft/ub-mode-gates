@@ -1195,3 +1195,16 @@ def test_require_clean_storage_refuses_a_used_or_linked_store_and_a_missing_sour
     store.symlink_to(tmp_path)
     with pytest.raises(ValueError, match="symlink"):
         adapter._require_clean_storage(tmp_path, ["x.py"])
+
+
+def test_g3_policy_and_missing_gates_each_stop_the_run_and_clear_when_met(tmp_path):
+    (tmp_path / "x.py").write_text("x = 1\n")
+    reuse = ("digest", {})
+    grants = {"mutation_sweep": True}
+    assert adapter._g3_policy_gate(grants, verdict.PASS, reuse) is None
+    for args, reason in [(({}, verdict.PASS, reuse), "grant"), ((grants, verdict.FAIL, reuse), "baseline"),
+                         ((grants, verdict.PASS, None), "coverage")]:
+        gate = adapter._g3_policy_gate(*args)
+        assert gate["status"] == verdict.INCOMPLETE and reason in "\n".join(gate["reasons"])
+    assert adapter._g3_missing_gate(tmp_path, ["x.py"]) is None
+    assert adapter._g3_missing_gate(tmp_path, ["gone.py"])["status"] == verdict.INCOMPLETE

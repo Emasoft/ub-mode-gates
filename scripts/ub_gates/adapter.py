@@ -717,8 +717,8 @@ def _g3(folder, sources, tools_root, limits, grants, baseline, reuse, seal):
     files come from the functions helper namespaces carried with the reusable
     G1 digest, never from a filename guess.
     """
-    blocked = (_g3_input_gate(sources) or _g3_policy_gate(grants, baseline, reuse)
-               or _g3_missing_gate(folder, sources))
+    blocked = _g3_input_gate(sources) or _g3_policy_gate(grants, baseline, reuse)
+    blocked = blocked or _g3_missing_gate(folder, sources)
     if blocked:
         return blocked
     try:
