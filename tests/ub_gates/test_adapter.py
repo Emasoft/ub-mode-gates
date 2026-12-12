@@ -1398,3 +1398,30 @@ def test_normalize_refuses_an_absolute_path_outside_the_root_and_keeps_inside_on
     with pytest.raises(ValueError, match="lies outside the root"):
         adapter._normalize(root, [str(outside)])
     assert adapter._normalize(root, [str(root / "a.py"), "a.py", "new.py"]) == ["a.py", "new.py"]
+
+
+@pytest.mark.parametrize("line, expected", [
+    ("tests/test_x.py::test_f", ("node", "tests/test_x.py::test_f")),
+    ("  tests/test_x.py::test_f  ", ("node", "tests/test_x.py::test_f")),
+    ("3 tests collected in 0.1s", ("summary", 3)),
+    ("1 test collected", ("summary", 1)),
+    ("no tests collected in 0.0s", ("summary", 0)),
+])
+def test_collection_line_tells_a_summary_from_a_node(line, expected):
+    assert adapter._collection_line(line) == expected
+    with pytest.raises(ValueError, match="unknown pytest collection output"):
+        adapter._collection_line("warnings summary")
+
+
+def test_node_file_gives_a_relative_path_and_refuses_a_file_outside_or_a_directory(tmp_path):
+    base = tmp_path / "copy"
+    (base / "tests").mkdir(parents=True)
+    (base / "tests/test_x.py").write_text("def test_f():\n    pass\n")
+    other = tmp_path / "other.py"
+    other.write_text("x = 1\n")
+    assert adapter._node_file(base, "tests/test_x.py::test_f") == "tests/test_x.py"
+    assert adapter._node_file(base, str(base / "tests/test_x.py") + "::test_f") == "tests/test_x.py"
+    with pytest.raises(ValueError, match="outside the work copy"):
+        adapter._node_file(base, str(other) + "::test_f")
+    with pytest.raises(ValueError, match="outside the work copy"):
+        adapter._node_file(base, "tests::test_f")

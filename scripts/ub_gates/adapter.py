@@ -401,32 +401,45 @@ def _released(report, folder):
 
 
 def _collect_shape(output, folder):
+    node_ids = _parse_collection(output)
+    base = Path(folder).resolve()
+    return {_node_file(base, node) for node in node_ids}
+
+
+def _collection_line(line):
+    """("summary", count) or ("node", id) for one non-blank pytest line; anything else raises."""
+    match = _COLLECTED.fullmatch(line)
+    if match:
+        return "summary", int(match[1])
+    if _NO_TESTS.fullmatch(line):
+        return "summary", 0
+    if "::" in line:
+        return "node", line.strip()
+    raise ValueError(f"unknown pytest collection output: {line!r}")
+
+
+def _parse_collection(output):
+    """The unique node IDs of a collect-only run, checked against its one summary line."""
     node_ids, summaries = set(), []
-    for line in output.splitlines():
-        if not line.strip():
-            continue
-        match = _COLLECTED.fullmatch(line)
-        if match:
-            summaries.append(int(match[1]))
-        elif _NO_TESTS.fullmatch(line):
-            summaries.append(0)
-        elif "::" in line:
-            node_ids.add(line.strip())
+    for line in filter(str.strip, output.splitlines()):
+        kind, value = _collection_line(line)
+        if kind == "summary":
+            summaries.append(value)
         else:
-            raise ValueError(f"unknown pytest collection output: {line!r}")
+            node_ids.add(value)
     if len(summaries) != 1 or summaries[0] != len(node_ids):
         raise ValueError(f"collection summary does not match {len(node_ids)} unique node IDs")
-    base = Path(folder).resolve()
-    paths = set()
-    for node in node_ids:
-        raw_path = node.partition("::")[0].strip()
-        path = Path(raw_path)
-        path = path if path.is_absolute() else base / path
-        resolved = path.resolve(strict=True)
-        if not resolved.is_relative_to(base) or not resolved.is_file():
-            raise ValueError(f"collected node is outside the work copy: {node}")
-        paths.add(resolved.relative_to(base).as_posix())
-    return paths
+    return node_ids
+
+
+def _node_file(base, node):
+    """The work-copy relative path of the file a node ID names; it must exist inside the copy."""
+    path = Path(node.partition("::")[0].strip())
+    path = path if path.is_absolute() else base / path
+    resolved = path.resolve(strict=True)
+    if not resolved.is_relative_to(base) or not resolved.is_file():
+        raise ValueError(f"collected node is outside the work copy: {node}")
+    return resolved.relative_to(base).as_posix()
 
 
 def _json_output(output):
