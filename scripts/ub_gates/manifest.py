@@ -91,28 +91,38 @@ def expected(
     root = Path(root)
     _require_directory(root)
     synthetic = {} if links is None else links
+    plan = _plan(paths, synthetic)
+    result: dict[str, _Entry] = {}
+    remaining = max_bytes
+    # Plan insertion order puts each parent before every child.
+    for name, is_directory in plan.items():
+        result[name], remaining = _planned_entry(root / name, name, is_directory, synthetic, remaining)
+    return result
+
+
+def _plan(paths: Iterable[str | os.PathLike[str]], synthetic: Mapping[str, str]) -> dict[str, bool]:
     plan: dict[str, bool] = {}
     for path in paths:
         _plan_name(plan, os.fspath(path))
     for name in synthetic:
         _plan_name(plan, name)
+    return plan
 
-    result: dict[str, _Entry] = {}
-    remaining = max_bytes
-    # Plan insertion order puts each parent before every child.
-    for name, is_directory in plan.items():
-        path = root / name
-        if is_directory:
-            _require_directory(path)
-            result[name] = _DIRECTORY
-        elif name in synthetic:
-            text = synthetic[name]
-            if not isinstance(text, str) or not text or "\x00" in text:
-                raise ValueError(f"invalid manifest link text: {name!r}")
-            result[name] = ("symlink", text)
-        else:
-            result[name], remaining = _leaf(path, path.lstat().st_mode, remaining)
-    return result
+
+def _link_entry(name: str, text: object) -> _Entry:
+    if not isinstance(text, str) or not text or "\x00" in text:
+        raise ValueError(f"invalid manifest link text: {name!r}")
+    return ("symlink", text)
+
+
+def _planned_entry(path: Path, name: str, is_directory: bool, synthetic: Mapping[str, str],
+                   remaining: int) -> tuple[_Entry, int]:
+    if is_directory:
+        _require_directory(path)
+        return _DIRECTORY, remaining
+    if name in synthetic:
+        return _link_entry(name, synthetic[name]), remaining
+    return _leaf(path, path.lstat().st_mode, remaining)
 
 
 def observe(root: str | os.PathLike[str], max_bytes: int) -> dict[str, _Entry]:
@@ -154,6 +164,104 @@ def _add_ancestors(target: set[str], name: str) -> None:
         target.add("/".join(parts[:index]))
 
 
+def _require_sealed(observed: Mapping[str, _Entry], sealed: Mapping[str, _Entry]) -> None:
+    for name in sorted(sealed):
+        if name not in observed or observed[name] != sealed[name]:
+            raise ValueError(f"sealed manifest entry changed or missing: {name}")
+
+
+def _declared(
+    allowed_files: Iterable[str | os.PathLike[str]],
+    allowed_dirs: Iterable[str | os.PathLike[str]],
+) -> tuple[set[str], set[str]]:
+    """The declared files and directories; a name in both sets or a file that is an ancestor is refused."""
+    files = {_allowed_name(name) for name in allowed_files}
+    directories = {_allowed_name(name) for name in allowed_dirs}
+    clash = files & directories
+    if clash:
+        raise ValueError(f"declared manifest path is file and directory: {min(clash)}")
+    ancestors: set[str] = set()
+    for name in files | directories:
+        _add_ancestors(ancestors, name)
+    clash = ancestors & files
+    if clash:
+        raise ValueError(f"declared manifest file is an ancestor: {min(clash)}")
+    return files, directories
+
+
+def _require_file_types(observed: Mapping[str, _Entry], sealed: Mapping[str, _Entry], files: set[str]) -> None:
+    for name in sorted(files):
+        if name in observed and name not in sealed and observed[name][0] != "file":
+            raise ValueError(f"declared manifest file is not regular: {name}")
+
+
+def _require_directory_types(observed: Mapping[str, _Entry], sealed: Mapping[str, _Entry],
+                             directories: set[str]) -> None:
+    for name in sorted(directories):
+        if name in observed and name not in sealed and observed[name] != _DIRECTORY:
+            raise ValueError(f"declared manifest directory is not a directory: {name}")
+
+
+def _admitted_directories(observed: Mapping[str, _Entry], files: set[str], directories: set[str]) -> set[str]:
+    # Admission derives ancestors ONLY from observed declared outputs whose type
+    # matches: an absent optional file must not authorize its orphan parent, and
+    # a child of the wrong type must not widen the admitted set either.
+    admitted: set[str] = set()
+    for name in sorted(files):
+        entry = observed.get(name)
+        if entry is not None and entry[0] == "file":
+            _add_ancestors(admitted, name)
+    for name in sorted(directories):
+        if observed.get(name) == _DIRECTORY:
+            _add_ancestors(admitted, name)
+    return admitted
+
+
+def _require_no_undeclared(observed: Mapping[str, _Entry], sealed: Mapping[str, _Entry],
+                           declared: set[str], admitted: set[str]) -> None:
+    for name in sorted(observed):
+        if name in sealed or name in declared:
+            continue
+        if observed[name] != _DIRECTORY:
+            raise ValueError(f"undeclared manifest entry: {name}")
+        if name not in admitted:
+            raise ValueError(f"undeclared manifest directory: {name}")
+
+
+def _require_ancestors(root: Path, target: str) -> None:
+    directory = root
+    _require_directory(directory)
+    # Why: the root itself may be a symlink to a real directory, and the
+    # ancestor loop below never visits it, so a swapped root would be read.
+    for part in target.split("/")[:-1]:
+        directory = directory / part
+        _require_directory(directory)
+
+
+def _read_verified(path: Path, target: str, limit: int) -> tuple[bytes, _Entry]:
+    """The bytes of one regular file opened without following a final link, and their sealed form."""
+    buffer = bytearray()
+    hasher = hashlib.sha256()
+    # NONBLOCK keeps a leaf swapped to a FIFO from blocking the open;
+    # NOFOLLOW refuses a final symlink, so a link target is never read.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        actual_mode = os.fstat(fd).st_mode
+        if not stat.S_ISREG(actual_mode):
+            raise ValueError(f"not a regular sealed file: {target}")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            # Bounded read1 chunks avoid one oversized preallocation and
+            # stop at the cap instead of loading a huge file first.
+            while chunk := stream.read1(_CHUNK_SIZE):
+                buffer += chunk
+                if len(buffer) > limit:
+                    raise ValueError(f"sealed file exceeds byte limit: {target}")
+                hasher.update(chunk)
+    finally:
+        os.close(fd)
+    return bytes(buffer), ("file", (hasher.hexdigest(), stat.S_IMODE(actual_mode)))
+
+
 def checkpoint(
     root: str | os.PathLike[str],
     max_bytes: int,
@@ -174,50 +282,12 @@ def checkpoint(
     admitted directory is still rejected one by one.
     """
     observed = observe(root, max_bytes)
-    for name in sorted(sealed):
-        if name not in observed or observed[name] != sealed[name]:
-            raise ValueError(f"sealed manifest entry changed or missing: {name}")
-
-    files = {_allowed_name(name) for name in allowed_files}
-    directories = {_allowed_name(name) for name in allowed_dirs}
-    clash = files & directories
-    if clash:
-        raise ValueError(f"declared manifest path is file and directory: {min(clash)}")
-    ancestors: set[str] = set()
-    for name in files | directories:
-        parts = name.split("/")
-        for index in range(1, len(parts)):
-            ancestors.add("/".join(parts[:index]))
-    clash = ancestors & files
-    if clash:
-        raise ValueError(f"declared manifest file is an ancestor: {min(clash)}")
-
-    for name in sorted(files):
-        if name in observed and name not in sealed and observed[name][0] != "file":
-            raise ValueError(f"declared manifest file is not regular: {name}")
-    for name in sorted(directories):
-        if name in observed and name not in sealed and observed[name] != _DIRECTORY:
-            raise ValueError(f"declared manifest directory is not a directory: {name}")
-
-    # Admission derives ancestors ONLY from observed declared outputs whose type
-    # matches: an absent optional file must not authorize its orphan parent, and
-    # a child of the wrong type must not widen the admitted set either.
-    admitted: set[str] = set()
-    for name in sorted(files):
-        entry = observed.get(name)
-        if entry is not None and entry[0] == "file":
-            _add_ancestors(admitted, name)
-    for name in sorted(directories):
-        if observed.get(name) == _DIRECTORY:
-            _add_ancestors(admitted, name)
-
-    for name in sorted(observed):
-        if name in sealed or name in files or name in directories:
-            continue
-        if observed[name] != _DIRECTORY:
-            raise ValueError(f"undeclared manifest entry: {name}")
-        if name not in admitted:
-            raise ValueError(f"undeclared manifest directory: {name}")
+    _require_sealed(observed, sealed)
+    files, directories = _declared(allowed_files, allowed_dirs)
+    _require_file_types(observed, sealed, files)
+    _require_directory_types(observed, sealed, directories)
+    admitted = _admitted_directories(observed, files, directories)
+    _require_no_undeclared(observed, sealed, files | directories, admitted)
     return observed
 
 class DriftError(RuntimeError):
@@ -311,40 +381,10 @@ class Seal:
             entry = self._sealed.get(target)
             if entry is None or entry[0] != "file":
                 raise ValueError(f"sealed manifest has no regular file: {target}")
-            directory = self._root
-            _require_directory(directory)
-            # Why: the root itself may be a symlink to a real directory, and the
-            # ancestor loop below never visits it, so a swapped root would be read.
-            for part in target.split("/")[:-1]:
-                directory = directory / part
-                _require_directory(directory)
-            buffer = bytearray()
-            hasher = hashlib.sha256()
-            # NONBLOCK keeps a leaf swapped to a FIFO from blocking the open;
-            # NOFOLLOW refuses a final symlink, so a link target is never read.
-            fd = os.open(
-                self._root / target,
-                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-            )
-            try:
-                actual_mode = os.fstat(fd).st_mode
-                if not stat.S_ISREG(actual_mode):
-                    raise ValueError(f"not a regular sealed file: {target}")
-                with os.fdopen(fd, "rb", closefd=False) as stream:
-                    # Bounded read1 chunks avoid one oversized preallocation and
-                    # stop at the cap instead of loading a huge file first.
-                    while chunk := stream.read1(_CHUNK_SIZE):
-                        buffer += chunk
-                        if len(buffer) > self._max_bytes:
-                            raise ValueError(
-                                f"sealed file exceeds byte limit: {target}"
-                            )
-                        hasher.update(chunk)
-            finally:
-                os.close(fd)
-            verified = ("file", (hasher.hexdigest(), stat.S_IMODE(actual_mode)))
+            _require_ancestors(self._root, target)
+            content, verified = _read_verified(self._root / target, target, self._max_bytes)
             if verified != entry:
                 raise ValueError(f"sealed manifest entry changed or missing: {target}")
         except (OSError, ValueError, TypeError) as error:
             raise self._latch(error) from error
-        return bytes(buffer)
+        return content
