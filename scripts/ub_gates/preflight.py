@@ -128,8 +128,9 @@ def check(facts):
 def _run(command, env=None):
     """Run a command with a time limit; None when it cannot start or runs too long."""
     try:
-        # Why: every caller checks its launch input first (identifier name, existing interpreter file,
-        # regular source file, existing .git directory); no shell, list argv, timeout set.
+        # Why: the three callers (_git, module_imports, _parses) check shape and existence of their launch input;
+        # list argv, no shell, timeout set. Accepted risk, not removed: the interpreter is the project's own path,
+        # so a planted interpreter file in a hostile project is still launched (card UN00T1V6, T6 and T9).
         # ubs:ignore[python.taint.command]
         return subprocess.run(
             command, capture_output=True, text=True, errors="replace", timeout=TIMEOUT, env=env, check=False
