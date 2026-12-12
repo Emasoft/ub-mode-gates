@@ -41,25 +41,35 @@ def _incomplete(reason):
 
 def _normalize(root, paths):
     base = root.resolve(strict=True)
-    normalized = []
-    for raw in paths:
-        if not isinstance(raw, str) or not raw or raw.startswith("-"):
-            raise ValueError(f"invalid changed path: {raw!r}")
-        candidate = Path(raw)
-        if not candidate.is_absolute() and ".." in PurePosixPath(raw).parts:
-            raise ValueError(f"unsafe changed path: {raw}")
-        target = candidate if candidate.is_absolute() else base / candidate
-        target = target.resolve(strict=False)
-        if not target.is_relative_to(base):
-            raise ValueError(f"changed path lies outside the root: {raw}")
-        if target.exists() and not target.is_file():
-            raise ValueError(f"changed path is not a regular file: {raw}")
-        relative = target.relative_to(base).as_posix()
-        if not relative or relative.startswith("-"):
-            raise ValueError(f"invalid canonical changed path: {relative!r}")
-        normalized.append(relative)
-    return sorted(set(normalized))
+    return sorted({_canonical(base, raw) for raw in paths})
 
+
+def _check_raw(raw):
+    """The text as given must be a plain string that is not an option and does not climb."""
+    if not isinstance(raw, str) or not raw or raw.startswith("-"):
+        raise ValueError(f"invalid changed path: {raw!r}")
+    if not Path(raw).is_absolute() and ".." in PurePosixPath(raw).parts:
+        raise ValueError(f"unsafe changed path: {raw}")
+
+
+def _resolved_file(base, raw):
+    """The resolved target: inside the root, and a regular file when it exists."""
+    candidate = Path(raw)
+    target = candidate if candidate.is_absolute() else base / candidate
+    target = target.resolve(strict=False)
+    if not target.is_relative_to(base):
+        raise ValueError(f"changed path lies outside the root: {raw}")
+    if target.exists() and not target.is_file():
+        raise ValueError(f"changed path is not a regular file: {raw}")
+    return target
+
+
+def _canonical(base, raw):
+    _check_raw(raw)
+    relative = _resolved_file(base, raw).relative_to(base).as_posix()
+    if not relative or relative.startswith("-"):
+        raise ValueError(f"invalid canonical changed path: {relative!r}")
+    return relative
 
 def _inventory(root, changed):
     try:

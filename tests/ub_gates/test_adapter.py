@@ -1373,3 +1373,28 @@ def test_plan_stage_stops_on_an_empty_list_a_missing_path_and_a_refused_plan(tmp
     assert "copy is too big" in json.dumps(report) and report["removed"] == ["old/lcov.info"]
     monkeypatch.setattr(adapter, "_copy_plan", lambda _root, _limits: ([], {**plan_in, "reasons": []}))
     assert adapter._plan_stage(tmp_path, ["x.py"], tmp_path, limits, grants, holder)[0] is None
+
+
+@pytest.mark.parametrize("raw, message", [
+    (5, "invalid changed path: 5"),
+    ("", "invalid changed path: ''"),
+    ("-x.py", "invalid changed path: '-x.py'"),
+    ("a/../b.py", "unsafe changed path: a/../b.py"),
+    ("sub", "changed path is not a regular file: sub"),
+])
+def test_normalize_names_the_first_reason_a_path_is_refused(tmp_path, raw, message):
+    (tmp_path / "sub").mkdir()
+    with pytest.raises(ValueError) as caught:
+        adapter._normalize(tmp_path, [raw])
+    assert str(caught.value) == message
+
+
+def test_normalize_refuses_an_absolute_path_outside_the_root_and_keeps_inside_ones(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "a.py").write_text("a = 1\n")
+    outside = tmp_path / "other.py"
+    outside.write_text("b = 2\n")
+    with pytest.raises(ValueError, match="lies outside the root"):
+        adapter._normalize(root, [str(outside)])
+    assert adapter._normalize(root, [str(root / "a.py"), "a.py", "new.py"]) == ["a.py", "new.py"]
