@@ -420,6 +420,42 @@ agent's rules file. Short version:
 > failure, fix the code or the test and rerun until green. Never ship a red
 > gate. TDD-first is off; one small test after the change is the test rule.
 
+## The adapter (draft, not accepted)
+
+`scripts/ub_gates/adapter.py` is an experimental runner that checks the
+gate results instead of trusting an agent's report. It copies the changed
+files and their project to a throwaway folder, runs crapper and dryer there,
+and prints one JSON report and an exit code. It is not part of the skill
+install above, it runs nothing automatically, and no hook or mod calls it.
+
+Status, stated plainly:
+
+- Gate 1 (crapper) and Gate 2 (dryer) results are produced. Gate 3 (mutator)
+  runs only with `--allow-mutation-sweep`, and even then the adapter exits 2
+  for code that has mutation sites, because it counts every kill as
+  unverified (the mutator cannot tell a failing test from a timeout). The
+  rule block above counts timeouts as kills; the adapter is stricter. An
+  owner decision on this is open (card `TRDD-18E5NBUL`).
+- Exit codes: 0 pass or not applicable, 1 a gate failed, 2 incomplete.
+- It needs a pinned tool environment that this repo does not build yet; pass
+  its folder with `--tools-root`. Python projects only; other languages in the
+  changed set make the run incomplete.
+- Isolation is for a careless agent, not a hostile one: it does not stop code
+  that writes anywhere the user can (card `TRDD-UN00T1V6`).
+
+Run it from outside the project, with the repo on `PYTHONPATH`:
+
+```bash
+PYTHONPATH=<this repo> python3 -m scripts.ub_gates.adapter \
+  --root <project> --tools-root <tool environment> --changed-from-git \
+  --allow-project-python --allow-collection --allow-baseline \
+  --allow-crapper-coverage
+```
+
+`--changed-from-git` adds every file git reports as changed or untracked.
+In a linked worktree it reports incomplete, because `.git` is not a folder
+there.
+
 ## Attribution
 
 - **ub-mode** and the gate tools **crapper, dryer, mutator, uml-viewer** —
