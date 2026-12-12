@@ -1234,17 +1234,20 @@ def test_crap_fresh_needs_fresh_entries_and_fresh_coverage_or_a_run_with_no_data
     assert adapter._crap_fresh("folder", 0.0, coverage_fresh, report, "out") is expected
 
 
-@pytest.mark.parametrize("code, timed_out, issue, failed", [(0, False, None, False), (2, False, None, False),
-                                                           (1, False, None, True), (0, True, None, True),
-                                                           (0, False, "drift", True)])
+@pytest.mark.parametrize("code, timed_out, issue, expected", [
+    (0, False, None, None),
+    (2, False, None, None),
+    (1, False, None, "crapper failed (exit 1, timeout=False): out"),
+    (0, True, None, "crapper failed (exit 0, timeout=True): out"),
+    (0, False, "drift", "drift"),
+])
 def test_crapper_launch_accepts_exit_zero_or_two_and_names_any_other_problem(
-        tmp_path, monkeypatch, code, timed_out, issue, failed):
+        tmp_path, monkeypatch, code, timed_out, issue, expected):
     monkeypatch.setattr(adapter, "_sealed_run", lambda *_args, **_kwargs: ((code, "out", timed_out), issue, None))
     monkeypatch.setattr(adapter, "_tool_command", lambda *_args: ["crapper"])
     monkeypatch.setattr(adapter, "_environment", lambda _tools: {})
     started, result, problem = adapter._crapper_launch(tmp_path, ["x.py"], tmp_path, {"seconds": 1}, None)
-    assert (problem is not None) is failed
-    assert problem == (issue or (f"crapper failed (exit {code}, timeout={timed_out}): out" if failed else None))
+    assert problem == expected
     assert started > 0 and result == (code, "out", timed_out)
 
 
