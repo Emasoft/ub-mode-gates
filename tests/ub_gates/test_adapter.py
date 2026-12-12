@@ -1351,3 +1351,22 @@ def test_late_failure_reports_a_missing_candidate_and_a_missing_interpreter(tmp_
     assert none_yet is None and adapter.preflight.INTERPRETER_REASON in json.dumps(nointerp)
     monkeypatch.setattr(adapter.preflight, "project_interpreter", lambda _folder: "python")
     assert adapter._late_failure(tmp_path, ["x.py"], pre, plan, limits) == (None, "python")
+
+
+def test_plan_stage_stops_on_an_empty_list_a_missing_path_and_a_refused_plan(tmp_path, monkeypatch):
+    limits, grants, holder = adapter._limits(None), {}, {}
+    report, pre, plan = adapter._plan_stage(tmp_path, [], tmp_path, limits, grants, holder)
+    assert plan is None and report["verdict"] == verdict.INCOMPLETE
+    assert "changed path list is empty" in json.dumps(report)
+    monkeypatch.setattr(adapter, "_inventory", lambda _root, _changed: (["x.py: requested path missing"], []))
+    report, pre, plan = adapter._plan_stage(tmp_path, ["x.py"], tmp_path, limits, grants, holder)
+    assert plan is None and "x.py: requested path missing" in json.dumps(report)
+    monkeypatch.setattr(adapter, "_inventory", lambda _root, _changed: ([], {"x.py"}))
+    monkeypatch.setattr(adapter, "_preflight", lambda *_args: {"status": verdict.PASS, "reasons": []})
+    plan_in = {"removed": ["old/lcov.info"], "reasons": ["copy is too big"], "copy": []}
+    monkeypatch.setattr(adapter, "_copy_plan", lambda _root, _limits: ([], plan_in))
+    report, pre, plan = adapter._plan_stage(tmp_path, ["x.py"], tmp_path, limits, grants, holder)
+    assert plan is plan_in and holder["removed"] == ["old/lcov.info"]
+    assert "copy is too big" in json.dumps(report) and report["removed"] == ["old/lcov.info"]
+    monkeypatch.setattr(adapter, "_copy_plan", lambda _root, _limits: ([], {**plan_in, "reasons": []}))
+    assert adapter._plan_stage(tmp_path, ["x.py"], tmp_path, limits, grants, holder)[0] is None
