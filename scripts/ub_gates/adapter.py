@@ -474,10 +474,7 @@ def _classify(changed, collected):
 
 
 def _tool_result(folder, command, files, tools_root, limits, seal, guard=()):
-    if files and not _present(folder, files):
-        raise ValueError("candidate input missing before helper launch")
-    if guard and not _present(folder, guard):
-        raise ValueError("candidate input missing before helper launch")
+    _require_inputs(folder, files, guard)
     guarded = sorted(set(guard) | set(files))
     result, issue, _modified = _sealed_run(seal, _helper(tools_root, folder, command, files), folder,
                                            _environment(tools_root), limits["seconds"], guarded)
@@ -487,14 +484,33 @@ def _tool_result(folder, command, files, tools_root, limits, seal, guard=()):
     if code or timed_out:
         raise ValueError(f"{command} helper failed (exit {code}, timeout={timed_out}): {output}")
     parsed = _json_output(output)
+    _check_parsed(command, files, parsed)
+    return parsed
+
+
+def _require_inputs(folder, files, guard):
+    """Both named sets must still exist in the copy before a helper is launched."""
+    for names in (files, guard):
+        if names and not _present(folder, names):
+            raise ValueError("candidate input missing before helper launch")
+
+
+def _unsafe_walk_item(item):
+    return not isinstance(item, str) or item.startswith("-") or PurePosixPath(item).is_absolute() or ".." in PurePosixPath(item).parts
+
+
+def _check_walk(parsed):
+    if set(parsed) != {"files"} or not isinstance(parsed["files"], list):
+        raise TypeError("walk helper output has no file list")
+    if any(map(_unsafe_walk_item, parsed["files"])):
+        raise ValueError("walk helper output contains an unsafe path")
+
+
+def _check_parsed(command, files, parsed):
     if command == "functions" and (not isinstance(parsed, dict) or set(parsed) != set(files)):
         raise ValueError("functions helper output does not match requested files")
     if command == "walk":
-        if set(parsed) != {"files"} or not isinstance(parsed["files"], list):
-            raise TypeError("walk helper output has no file list")
-        if any(not isinstance(item, str) or item.startswith("-") or PurePosixPath(item).is_absolute() or ".." in PurePosixPath(item).parts for item in parsed["files"]):
-            raise ValueError("walk helper output contains an unsafe path")
-    return parsed
+        _check_walk(parsed)
 
 
 def _g1(folder, sources, tools_root, limits, grant, seal):
