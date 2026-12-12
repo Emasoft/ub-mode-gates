@@ -1425,3 +1425,37 @@ def test_node_file_gives_a_relative_path_and_refuses_a_file_outside_or_a_directo
         adapter._node_file(base, str(other) + "::test_f")
     with pytest.raises(ValueError, match="outside the work copy"):
         adapter._node_file(base, "tests::test_f")
+
+
+def _sweep_stubs(monkeypatch, changed_answers, run_result=((0, "", False), None, None)):
+    answers = iter(changed_answers)
+    monkeypatch.setattr(adapter, "_require_clean_storage", lambda *_args: None)
+    monkeypatch.setattr(adapter, "_coverage_changed", lambda *_args: next(answers))
+    monkeypatch.setattr(adapter, "_tool_command", lambda *_args: ["mutator"])
+    monkeypatch.setattr(adapter, "_environment", lambda _tools: {})
+    monkeypatch.setattr(adapter, "_sealed_run", lambda *_args, **_kwargs: run_result)
+
+
+def _sweep(tmp_path):
+    return adapter._g3_sweep(tmp_path, ["x.py"], tmp_path, {"max_workers": 1, "seconds": 1}, None,
+                             ("digest", (), (0, "", False)))
+
+
+def test_g3_sweep_refuses_coverage_that_changed_after_the_scan(tmp_path, monkeypatch):
+    _sweep_stubs(monkeypatch, [True])
+    with pytest.raises(ValueError, match="verified coverage input changed after mutation scan"):
+        _sweep(tmp_path)
+
+
+def test_g3_sweep_is_incomplete_when_the_sealed_run_reports_an_issue(tmp_path, monkeypatch):
+    _sweep_stubs(monkeypatch, [False], run_result=(None, "seal drift during the sweep", None))
+    gate = _sweep(tmp_path)
+    assert gate["status"] == verdict.INCOMPLETE
+    assert "seal drift during the sweep" in "\n".join(gate["reasons"])
+
+
+def test_g3_sweep_is_incomplete_when_coverage_changed_during_the_sweep(tmp_path, monkeypatch):
+    _sweep_stubs(monkeypatch, [False, True])
+    gate = _sweep(tmp_path)
+    assert gate["status"] == verdict.INCOMPLETE
+    assert "verified coverage input changed during mutation sweep" in "\n".join(gate["reasons"])
