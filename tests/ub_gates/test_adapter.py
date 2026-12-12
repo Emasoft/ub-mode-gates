@@ -1160,3 +1160,38 @@ def test_main_changed_from_git_adds_the_listed_files_to_the_given_ones(tmp_path,
     adapter.main(["--root", str(tmp_path), "--tools-root", str(tmp_path), "--changed", "a.py", "--changed-from-git"])
     capsys.readouterr()
     assert seen == [["a.py", "b.py", "c.py"]]
+
+
+def test_g3_input_gate_names_every_refused_test_like_path_and_passes_clean_ones():
+    refused = adapter._g3_input_gate(["pkg/ok.py", "tests/x.py", "pkg/test_y.py"])
+    assert refused["status"] == verdict.INCOMPLETE
+    assert "rename: tests/x.py, pkg/test_y.py" in "\n".join(refused["reasons"])
+    assert adapter._g3_input_gate([])["status"] == verdict.NOT_APPLICABLE
+    assert adapter._g3_input_gate(["pkg/ok.py"]) is None
+
+
+@pytest.mark.parametrize("scan, issue, expected", [
+    ((0, "", False), None, None),
+    ((0, "", False), "drift", "drift"),
+    ((2, "boom", False), None, "mutator scan failed (exit 2, timeout=False): boom"),
+    ((0, "", True), None, "mutator scan failed (exit 0, timeout=True): "),
+])
+def test_scan_problem_names_the_issue_or_the_failed_scan(scan, issue, expected):
+    assert adapter._scan_problem(scan, issue) == expected
+
+
+def test_require_clean_storage_refuses_a_used_or_linked_store_and_a_missing_source(tmp_path):
+    (tmp_path / "x.py").write_text("x = 1\n")
+    adapter._require_clean_storage(tmp_path, ["x.py"])
+    with pytest.raises(ValueError, match="candidate input missing before sweep"):
+        adapter._require_clean_storage(tmp_path, ["gone.py"])
+    store = tmp_path / ".metrics/mutate"
+    store.mkdir(parents=True)
+    (store / "old.edn").write_text("{}\n")
+    with pytest.raises(ValueError, match="not clean before sweep"):
+        adapter._require_clean_storage(tmp_path, ["x.py"])
+    (store / "old.edn").unlink()
+    store.rmdir()
+    store.symlink_to(tmp_path)
+    with pytest.raises(ValueError, match="symlink"):
+        adapter._require_clean_storage(tmp_path, ["x.py"])

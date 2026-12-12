@@ -630,6 +630,82 @@ def _qualify_mutation_kills(result):
     return result
 
 
+def _g3_input_gate(sources):
+    """A gate when there is nothing to mutate or the mutation tool would refuse a source path."""
+    if not sources:
+        return _gate(verdict.NOT_APPLICABLE, "no changed Python source files")
+    refused = [name for name in sources if classify.refused(name)]
+    if refused:
+        return _gate(verdict.INCOMPLETE, "mutation tool refuses test-like source paths; rename: " + ", ".join(refused))
+    return None
+
+
+def _g3_policy_gate(grants, baseline, reuse):
+    """A gate when the sweep grant, the baseline or the reusable coverage is missing."""
+    if grants.get("mutation_sweep") is not True:
+        return _gate(verdict.INCOMPLETE, "policy: mutation sweep grant is not exactly true")
+    if baseline != verdict.PASS:
+        return _gate(verdict.INCOMPLETE, "independent full baseline is not green")
+    if reuse is None:
+        return _gate(verdict.INCOMPLETE, "verified fresh coverage is required for --use-existing-coverage")
+    return None
+
+
+def _g3_missing_gate(folder, sources):
+    if not _present(folder, sources):
+        return _gate(verdict.INCOMPLETE, "candidate input missing before mutator")
+    return None
+
+
+def _coverage_changed(seal, folder, digest):
+    return _sealed_digest(seal, folder, "target/coverage/python/lcov.info") != digest
+
+
+def _require_coverage(seal, folder, digest, when):
+    if _coverage_changed(seal, folder, digest):
+        raise ValueError(f"verified coverage input changed {when}")
+
+
+def _scan_problem(scan, issue):
+    """Why the mutation scan cannot be trusted, or None."""
+    if issue:
+        return issue
+    if scan[0] != 0 or scan[2]:
+        return f"mutator scan failed (exit {scan[0]}, timeout={scan[2]}): {scan[1]}"
+    return None
+
+
+def _require_clean_storage(folder, sources):
+    """The sweep must start from empty mutation storage and untouched candidate files."""
+    metrics = Path(folder) / ".metrics/mutate"
+    if metrics.is_symlink():
+        raise ValueError("mutation storage root is a symlink")
+    if metrics.exists() and any(metrics.iterdir()):
+        raise ValueError("mutation storage is not clean before sweep")
+    if not _present(folder, sources):
+        raise ValueError("candidate input missing before sweep")
+
+
+def _g3_sweep(folder, sources, tools_root, limits, seal, scanned):
+    """The sweep and its read-back; scanned is (coverage digest, declared EDN files, scan result)."""
+    coverage_digest, declarations, scan = scanned
+    before = datetime.now(UTC)
+    _require_clean_storage(folder, sources)
+    _require_coverage(seal, folder, coverage_digest, "after mutation scan")
+    sweep_cmd = _tool_command(tools_root, "mutator", "--mutate-all", "--use-existing-coverage", "--max-workers", str(limits["max_workers"]), *sources)
+    sweep, issue, _modified = _sealed_run(seal, sweep_cmd, folder, _environment(tools_root),
+                                          limits["seconds"], sources,
+                                          output_files=declarations,
+                                          output_dirs=("target/mutation-workers",))
+    after = datetime.now(UTC)
+    if issue:
+        return _gate(verdict.INCOMPLETE, issue)
+    if _coverage_changed(seal, folder, coverage_digest):
+        return _gate(verdict.INCOMPLETE, "verified coverage input changed during mutation sweep")
+    snapshots, clean = _snapshots(folder, seal)
+    return _qualify_mutation_kills(gate3.decide(sources, scan, sweep, snapshots, (before, after), clean))
+
+
 def _g3(folder, sources, tools_root, limits, grants, baseline, reuse, seal):
     """Mutation evidence behind the seal, with exact per-source EDN declarations.
 
@@ -641,55 +717,21 @@ def _g3(folder, sources, tools_root, limits, grants, baseline, reuse, seal):
     files come from the functions helper namespaces carried with the reusable
     G1 digest, never from a filename guess.
     """
-    if not sources:
-        return _gate(verdict.NOT_APPLICABLE, "no changed Python source files")
-    refused = [name for name in sources if classify.refused(name)]
-    if refused:
-        return _gate(verdict.INCOMPLETE, "mutation tool refuses test-like source paths; rename: " + ", ".join(refused))
-    if grants.get("mutation_sweep") is not True:
-        return _gate(verdict.INCOMPLETE, "policy: mutation sweep grant is not exactly true")
-    if baseline != verdict.PASS:
-        return _gate(verdict.INCOMPLETE, "independent full baseline is not green")
-    if reuse is None:
-        return _gate(verdict.INCOMPLETE, "verified fresh coverage is required for --use-existing-coverage")
-    if not _present(folder, sources):
-        return _gate(verdict.INCOMPLETE, "candidate input missing before mutator")
+    blocked = (_g3_input_gate(sources) or _g3_policy_gate(grants, baseline, reuse)
+               or _g3_missing_gate(folder, sources))
+    if blocked:
+        return blocked
     try:
         coverage_digest, functions = reuse
-        if _sealed_digest(seal, folder, "target/coverage/python/lcov.info") != coverage_digest:
-            raise ValueError("verified coverage input changed before mutation scan")
+        _require_coverage(seal, folder, coverage_digest, "before mutation scan")
         declarations = _mutation_files(functions, sources)
         scan_cmd = _tool_command(tools_root, "mutator", "--scan", *sources)
         scan, issue, _modified = _sealed_run(seal, scan_cmd, folder, _environment(tools_root),
                                              limits["seconds"], sources)
-        if issue:
-            return _gate(verdict.INCOMPLETE, issue)
-        if scan[0] != 0 or scan[2]:
-            return _gate(verdict.INCOMPLETE, f"mutator scan failed (exit {scan[0]}, timeout={scan[2]}): {scan[1]}")
-        before = datetime.now(UTC)
-        metrics = Path(folder) / ".metrics/mutate"
-        if metrics.is_symlink():
-            raise ValueError("mutation storage root is a symlink")
-        if metrics.exists() and any(metrics.iterdir()):
-            raise ValueError("mutation storage is not clean before sweep")
-        if not _present(folder, sources):
-            raise ValueError("candidate input missing before sweep")
-        if _sealed_digest(seal, folder, "target/coverage/python/lcov.info") != coverage_digest:
-            raise ValueError("verified coverage input changed after mutation scan")
-        sweep_cmd = _tool_command(tools_root, "mutator", "--mutate-all", "--use-existing-coverage", "--max-workers", str(limits["max_workers"]), *sources)
-        sweep, issue, _modified = _sealed_run(seal, sweep_cmd, folder, _environment(tools_root),
-                                              limits["seconds"], sources,
-                                              output_files=declarations,
-                                              output_dirs=("target/mutation-workers",))
-        after = datetime.now(UTC)
-        if issue:
-            return _gate(verdict.INCOMPLETE, issue)
-        if _sealed_digest(seal, folder, "target/coverage/python/lcov.info") != coverage_digest:
-            return _gate(verdict.INCOMPLETE, "verified coverage input changed during mutation sweep")
-        snapshots, clean = _snapshots(folder, seal)
-        decision = gate3.decide(
-            sources, scan, sweep, snapshots, (before, after), clean)
-        return _qualify_mutation_kills(decision)
+        problem = _scan_problem(scan, issue)
+        if problem:
+            return _gate(verdict.INCOMPLETE, problem)
+        return _g3_sweep(folder, sources, tools_root, limits, seal, (coverage_digest, declarations, scan))
     except (OSError, ValueError, UnicodeError) as error:
         return _gate(verdict.INCOMPLETE, f"mutation evidence invalid: {error}")
 
