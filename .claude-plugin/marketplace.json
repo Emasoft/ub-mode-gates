@@ -1,0 +1,13 @@
+{
+  "name": "emasoft-ub-mode-gates",
+  "description": "Emasoft fork of ub-mode-gates: quality gates (crapper, dryer, mutator) with a runner, a pinned tool setup and an opt-in automatic check. Installed from GitHub Emasoft/ub-mode-gates.",
+  "owner": { "name": "Emasoft", "url": "https://github.com/Emasoft" },
+  "plugins": [
+    {
+      "name": "ub-mode-gates",
+      "source": "./",
+      "repository": "https://github.com/Emasoft/ub-mode-gates",
+      "homepage": "https://github.com/Emasoft/ub-mode-gates"
+    }
+  ]
+}

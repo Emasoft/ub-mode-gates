@@ -4,7 +4,7 @@ title: Integrate UML Viewer without Grok
 column: todo
 status: tasked
 created: 2026-12-03T00:28:52+0100
-updated: 2026-12-03T00:28:52+0100
+updated: 2026-12-13T03:17:36+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -34,3 +34,4 @@ Pin and validate license boundary, IR, metrics joins, root and GUI prerequisites
 ## Approval log
 
 - 2026-12-03T00:28:52+0100 — MANDATE issued by user (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-12-13 PREREQUISITE CHECK (agent, read-only; no code built): the candidate repo unclebob/uml-viewer reports no license (GitHub license field empty; the card already says no top-level LICENSE at the pin), so its source cannot be redistributed in this plugin; java 23.0.1 is present but the Clojure CLI (clojure, clj) is not installed on this machine; the repo root holds .grok and a linux-install.sh, the paths the card forbids. No bounded safe GUI path has been shown to work, and no headless IR was produced, so by the card's own exit gate the four-tool acceptance stays blocked and the viewer is not part of the plugin. The README says so. Reopen only with a licensed viewer-only release or an owner-approved original adapter.
