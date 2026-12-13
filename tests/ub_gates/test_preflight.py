@@ -863,3 +863,28 @@ def test_changed_files_lists_untracked_and_staged_and_none_without_git(tmp_path)
     subprocess.run(["git", f"--git-dir={repo / '.git'}", f"--work-tree={repo}", "add", "c.py"], check=True)
     assert preflight.changed_files(repo) == ["a b.py", "c.py"]
     assert preflight.changed_files(tmp_path) is None
+
+
+def test_tool_env_reasons_joins_the_tool_and_grammar_reasons_for_the_resolved_root(tmp_path, monkeypatch):
+    seen = []
+
+    def tools(root):
+        seen.append(("tools", root))
+        return _tools(dryer={"imports": False, "head": preflight.PINS["dryer"], "dirty": False})
+
+    def grammar(root):
+        seen.append(("grammar", root))
+        return {"expected": {"a": "x"}, "actual": {"a": "y"}}
+
+    monkeypatch.setattr(preflight, "_tools_facts", tools)
+    monkeypatch.setattr(preflight, "grammar_facts", grammar)
+    reasons = preflight.tool_env_reasons(str(tmp_path))
+    assert reasons == ["dryer: module does not import with the tool interpreter",
+                       preflight.GRAMMAR_MISMATCH.format("a")]
+    assert seen == [("tools", tmp_path.resolve()), ("grammar", tmp_path.resolve())]
+
+
+def test_tool_env_reasons_is_empty_when_every_tool_and_the_grammar_hold(tmp_path, monkeypatch):
+    monkeypatch.setattr(preflight, "_tools_facts", lambda root: _tools())
+    monkeypatch.setattr(preflight, "grammar_facts", lambda root: {"expected": {"a": "x"}, "actual": {"a": "x"}})
+    assert preflight.tool_env_reasons(tmp_path) == []

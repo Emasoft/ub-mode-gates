@@ -14,8 +14,10 @@ After every code change, before calling the change done, run the three ub
 gates from the project root. The tools are crapper, dryer, and mutator
 (https://github.com/unclebob/crapper,
 https://github.com/unclebob/dryer,
-https://github.com/unclebob/mutator). They work on Clojure, Java, Go,
-TypeScript, Rust, and Python. If a tool is not installed, install it first:
+https://github.com/unclebob/mutator). Run by hand they work on Clojure, Java,
+Go, TypeScript, Rust, and Python. The plugin keeps its own pinned copy of the
+three tools in `${CLAUDE_PLUGIN_DATA}/tools`; the `ub-setup` skill builds and
+checks it. If you run the bare commands instead, install the tools first:
 clone the three repos side by side (mutator needs crapper at `../crapper`),
 each creates its own `.venv` on first run, Python 3 required.
 
@@ -25,6 +27,35 @@ dryer --threshold 0.8 <changed paths>    # Gate 2: no duplication at 0.8 or abov
 mutator --scan <changed paths>           # Gate 3: list the mutation sites
 mutator <changed paths>                  # Gate 3: run them (exit 0 = all killed)
 ```
+
+## Proving a run (Python projects)
+
+The plugin ships a runner that runs the same three gates in a throwaway copy
+of the project and prints one JSON verdict. Exit 0 = PASS or NOT_APPLICABLE,
+1 = a gate failed, 2 = incomplete (a gate or a prerequisite could not run).
+Run it from outside the project, with the plugin on `PYTHONPATH`:
+
+```bash
+cd /tmp && PYTHONPATH="${CLAUDE_PLUGIN_ROOT}" python3 -m scripts.ub_gates.adapter \
+  --root "${CLAUDE_PROJECT_DIR}" --tools-root "${CLAUDE_PLUGIN_DATA}/tools" \
+  --changed-from-git --allow-project-python --allow-collection --allow-baseline \
+  --allow-crapper-coverage --allow-mutation-sweep
+```
+
+- It needs the pinned tool folder: build or check it with the `ub-setup` skill.
+- Python projects only. A changed file in any other language makes the run
+  INCOMPLETE, never PASS.
+- Gate 3 follows the rule below: the mutator cannot tell a failing test from
+  a timeout, so the report lists its kills as `unverified_kills` and a PASS may
+  rest on them. A survivor or an uncovered line still fails the run.
+- Without `--allow-mutation-sweep`, code that has mutation sites exits 2.
+
+## Automatic check
+
+The `ub-mode` skill switches the automatic check on and off per project. While
+it is on, the plugin runs this check when a turn, a subagent or a task ends,
+and a red, missing or stale result blocks that end. It is off until the owner
+turns it on, and turning it off pauses it without removing anything.
 
 ## The gates
 

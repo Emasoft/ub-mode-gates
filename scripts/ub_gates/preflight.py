@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 from itertools import chain
+from pathlib import Path
 
 # The tool commits the adapter was proven against; a clone at any other commit is not the tool.
 PINS = {
@@ -293,6 +294,16 @@ def grammar_facts(tools_root):
 
 def _tools_facts(tools_root):
     return {name: tool_facts(tools_root, name) for name in TOOL_NAMES}
+
+
+def tool_env_reasons(tools_root):
+    """Why the tool folder is not the proven one: every tool, then the grammar cache; empty when it is.
+
+    Why: the setup script and the mod report the same verdict the adapter would reach, from the same
+    checks, so a folder they accept is never one the adapter later refuses.
+    """
+    tools_root = Path(tools_root).resolve()
+    return [*_tools_reasons(_tools_facts(tools_root)), *_grammar_reasons(grammar_facts(tools_root))]
 
 
 def _import_facts(interpreter):
