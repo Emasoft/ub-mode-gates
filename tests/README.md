@@ -1,7 +1,7 @@
-# Tests of the adapter
+# Tests of the adapter and the tool setup
 
-These tests cover `scripts/ub_gates/` only. The skill and the rule block
-(`skills/ub-gates/`, `gates.md`) have no tests: they are text.
+These tests cover `scripts/ub_gates/` only. The skills and the rule block
+(`skills/`, `gates.md`) have no tests: they are text.
 
 ## Run one test file
 
@@ -25,6 +25,7 @@ fails.
 | --- | --- |
 | `test_adapter.py` | `adapter.py` (arguments, order of checks, end-to-end cases E1 to E9 with the producers stubbed) |
 | `test_preflight.py` | `preflight.py` (pins, clean clones, interpreter, git, changed files) |
+| `test_setup_tools.py` | `setup_tools.py` (the git, uv and grammar commands it builds, its refusals, its exit codes; every step but `_run` is faked) |
 | `test_manifest.py` | `manifest.py` (the drift seal) |
 | `test_workcopy.py` | `workcopy.py` (copy plan, fill, process kill) |
 | `test_gate1.py`, `test_gate2.py`, `test_gate3.py` | the three verdict modules |

@@ -91,8 +91,8 @@ def make_env(root, lock=LOCK_DIR):
     if python.is_file():
         return
     _run(["uv", "venv", "--python", PYTHON_VERSION, str(root / "envs" / "ub")])
-    _run(["uv", "pip", "install", "--python", str(python), "--require-hashes", "--no-deps",
-          "-r", str(lock / "requirements.lock")])
+    requirements = lock / "requirements.lock"
+    _run(["uv", "pip", "install", "--python", str(python), "--require-hashes", "--no-deps", "-r", str(requirements)])
 
 
 def write_pth(root):
