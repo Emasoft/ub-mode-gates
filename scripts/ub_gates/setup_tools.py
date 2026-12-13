@@ -52,7 +52,7 @@ def _run(command, env=None):
     try:
         # Why: every caller passes a list built from fixed names and paths this module resolved; no shell.
         # ubs:ignore[python.taint.command]
-        done = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=TIMEOUT,
+        done = subprocess.run(command, capture_output=True, errors="replace", timeout=TIMEOUT,
                               env=env or _env(), check=False)
     except (subprocess.TimeoutExpired, OSError) as error:
         raise SetupError(f"{command[0]}: {error}") from error

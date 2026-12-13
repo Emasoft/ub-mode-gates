@@ -195,6 +195,18 @@ def test_fetch_grammars_copies_the_lock_and_downloads_into_its_own_home(tmp_path
     assert (root / "grammar-home").is_dir()
 
 
+def test_fetch_grammars_runs_again_over_the_folders_it_made(tmp_path, monkeypatch):
+    lock = tmp_path / "lockdir"
+    lock.mkdir()
+    (lock / "grammar.lock.json").write_text("{}", encoding="utf-8")
+    root = tmp_path / "root"
+    runs = _Runs()
+    monkeypatch.setattr(setup_tools, "_run", runs)
+    setup_tools.fetch_grammars(root, lock)
+    setup_tools.fetch_grammars(root, lock)
+    assert len(runs.calls) == 2
+
+
 def test_setup_runs_every_step_in_order_and_returns_the_adapter_verdict(tmp_path, monkeypatch):
     order = []
     monkeypatch.setattr(setup_tools, "fetch_tool", lambda root, name: order.append(("tool", name)))
@@ -207,6 +219,14 @@ def test_setup_runs_every_step_in_order_and_returns_the_adapter_verdict(tmp_path
     assert root.is_dir()
     assert order == [("tool", "crapper"), ("tool", "dryer"), ("tool", "mutator"), ("env", tmp_path / "lk"),
                      ("pth",), ("grammar", tmp_path / "lk")]
+
+
+def test_setup_accepts_a_root_that_already_exists(tmp_path, monkeypatch):
+    for step in ("fetch_tool", "make_env", "fetch_grammars"):
+        monkeypatch.setattr(setup_tools, step, lambda *args: None)
+    monkeypatch.setattr(setup_tools, "write_pth", lambda root: None)
+    monkeypatch.setattr(preflight, "tool_env_reasons", lambda root: [])
+    assert setup_tools.setup(tmp_path, tmp_path / "lk") == []
 
 
 def _main(monkeypatch, capsys, argv, *, reason=None, setup=None, check=None):
@@ -259,3 +279,9 @@ def test_main_check_only_reports_and_skips_the_platform_and_every_step(tmp_path,
 def test_main_requires_a_root(monkeypatch):
     with pytest.raises(SystemExit):
         setup_tools.main([])
+
+
+def test_help_shows_the_first_line_of_the_module_doc(capsys):
+    with pytest.raises(SystemExit):
+        setup_tools._arguments(["--help"])
+    assert setup_tools.__doc__.splitlines()[0] in " ".join(capsys.readouterr().out.split())

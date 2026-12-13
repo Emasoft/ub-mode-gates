@@ -516,6 +516,14 @@ def test_fill_copies_files_and_links_keeping_the_layout(tmp_path):
     assert sorted(path.name for path in folder.iterdir()) == ["a.py", "dangling", "pkg", "rel"]
 
 
+def test_fill_makes_every_missing_folder_of_a_deep_path(tmp_path):
+    root, folder = _project(tmp_path)
+    (root / "deep" / "er").mkdir(parents=True)
+    (root / "deep" / "er" / "d.py").write_text("d\n")
+    workcopy.fill(root, folder, ["deep/er/d.py"])
+    assert (folder / "deep" / "er" / "d.py").read_text() == "d\n"
+
+
 def test_fill_of_nothing_copies_nothing(tmp_path):
     root, folder = _project(tmp_path)
     workcopy.fill(root, folder, [])

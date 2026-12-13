@@ -865,6 +865,16 @@ def test_changed_files_lists_untracked_and_staged_and_none_without_git(tmp_path)
     assert preflight.changed_files(tmp_path) is None
 
 
+def test_changed_files_names_only_the_new_path_of_a_rename_or_copy(monkeypatch):
+    _fake_git(monkeypatch, _done(0, "R  new.py\0old.py\0C  c.py\0o.py\0"))
+    assert preflight.changed_files("repo") == ["c.py", "new.py"]
+
+
+def test_changed_files_reads_a_last_entry_with_no_closing_nul(monkeypatch):
+    _fake_git(monkeypatch, _done(0, "?? a.py"))
+    assert preflight.changed_files("repo") == ["a.py"]
+
+
 def test_tool_env_reasons_joins_the_tool_and_grammar_reasons_for_the_resolved_root(tmp_path, monkeypatch):
     seen = []
 

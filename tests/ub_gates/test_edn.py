@@ -197,6 +197,13 @@ def test_parse_duplicate_map_key_raises(duplicate_entry):
     with pytest.raises(ValueError, match="duplicate map key"):
         edn.parse(text)
 
+
+def test_map_with_a_key_and_no_value_is_not_called_a_duplicate():
+    with pytest.raises(ValueError) as error:
+        edn._document("{:a 1 :b}")
+    assert "duplicate map key" not in str(error.value)
+
+
 @pytest.mark.parametrize("text", ["{:a 1 :b}", "{:a [1}", "nil", "{[1] 2}", "[]", '"x"', ""])
 def test_parse_malformed_text_raises(text):
     with pytest.raises(ValueError):
