@@ -26,9 +26,16 @@ def _parse_da(payload: str) -> tuple[int, int]:
 
 
 def _parse_brda(payload: str) -> tuple[int, int]:
-    """Read a BRDA record into (line, taken); a dash counts as 0."""
+    """Read a BRDA record into (line, taken); a dash counts as 0.
+
+    Why: coverage.py writes the branch field as free text ("jump to line 3", "exit the module"), not the integer of
+    the LCOV format, and crapper reads that report, so a stricter parse made every project with branch coverage
+    INCOMPLETE (live row A-BRANCH, 2026-12-13). Only a missing label is refused; line, block and taken stay integers.
+    """
     fields = _fields(payload, (4,))
-    line, _block, _branch = (int(item) for item in fields[:3])
+    if not fields[2]:
+        raise ValueError(f"bad branch label: {payload!r}")
+    line, _block = int(fields[0]), int(fields[1])
     taken = 0 if fields[3] == "-" else int(fields[3])
     return _valid_record(line, taken)
 

@@ -76,6 +76,11 @@ def test_parse_brda_taken_value_is_kept():
     assert lcov.parse("SF:a.py\nBRDA:7,1,2,9\n")["a.py"]["branches"] == [(7, 9)]
 
 
+def test_parse_brda_accepts_the_text_labels_coverage_py_writes():
+    text = "SF:a.py\nBRDA:2,0,jump to line 3,1\nBRDA:2,0,exit the module,-\nBRDA:2,0,0,4\n"
+    assert lcov.parse(text)["a.py"]["branches"] == [(2, 1), (2, 0), (2, 4)]
+
+
 def test_parse_ignores_keys_that_only_resemble_da_and_brda():
     text = "SF:a.py\nDAX:1,1\nBRDAX:1,0,0,1\nda:1,1\n"
     assert lcov.parse(text) == {"a.py": {"lines": [], "branches": []}}
@@ -96,7 +101,7 @@ def test_parse_ignores_keys_that_only_resemble_da_and_brda():
         "BRDA:1,0,0,1,1",
         "BRDA:x,0,0,1",
         "BRDA:1,x,0,1",
-        "BRDA:1,0,x,1",
+        "BRDA:1,0,,1",
         "BRDA:1,0,0,x",
         "BRDA:1,0,0,",
         "DA:0,1",
