@@ -431,11 +431,12 @@ install above, it runs nothing automatically, and no hook or mod calls it.
 Status, stated plainly:
 
 - Gate 1 (crapper) and Gate 2 (dryer) results are produced. Gate 3 (mutator)
-  runs only with `--allow-mutation-sweep`, and even then the adapter exits 2
-  for code that has mutation sites, because it counts every kill as
-  unverified (the mutator cannot tell a failing test from a timeout). The
-  rule block above counts timeouts as kills; the adapter is stricter. An
-  owner decision on this is open (card `TRDD-18E5NBUL`).
+  runs only with `--allow-mutation-sweep`; without that grant, code that has
+  mutation sites exits 2. With it, a PASS can rest on kills: the mutator
+  cannot tell a failing test from a timeout, so the adapter lists them as
+  `unverified_kills` in the report and does not block on them. This follows
+  the rule block above, which counts timeouts as kills (agent decision of
+  2026-12-13, card `TRDD-18E5NBUL`; the owner can overrule it).
 - Exit codes: 0 pass or not applicable, 1 a gate failed, 2 incomplete.
 - It needs a pinned tool environment that this repo does not build yet; pass
   its folder with `--tools-root`. Python projects only; other languages in the

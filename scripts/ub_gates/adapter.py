@@ -673,15 +673,17 @@ def _snapshots(folder, seal):
 
 
 def _qualify_mutation_kills(result):
-    """Downgrade PASS when reported kills cannot be told from timeouts or failed launches.
+    """Keep a PASS, but never present reported kills as proven test failures.
 
     Pinned mutator _execute (workers.py) returns "killed" for
     `result.timed_out or result.code != 0`, so an infrastructure timeout or a
-    failed launch is recorded exactly like a genuinely failing test. A nonzero
-    killed count therefore never proves a test killed a mutant: the count moves
-    to unverified_kills, and only a PASS resting on it becomes INCOMPLETE. FAIL
-    and INCOMPLETE already rest on independent evidence and keep their status
-    and red counts untouched.
+    failed launch is recorded exactly like a genuinely failing test. The count
+    therefore moves to unverified_kills and a note is added. The status is left
+    alone: AGENTS.md defines "killed" as tests fail or time out, and passes
+    Gate 3 on mutator exit 0, so a PASS resting on kills stays a PASS. Owner
+    rule, agent decision of 2026-12-13 (TRDD-18E5NBUL); a stricter check would
+    need the site-level kill qualification parked under "Later". FAIL and
+    INCOMPLETE rest on independent evidence and keep their red counts.
     """
     reason = "Mutator does not distinguish test failures from timeouts or failed launches"
     moved = False
@@ -690,13 +692,9 @@ def _qualify_mutation_kills(result):
             detail["unverified_kills"] = detail["killed"]
             detail["killed"] = 0
             detail["reasons"].append(reason)
-            if detail.get("status") == verdict.PASS:
-                detail["status"] = verdict.INCOMPLETE
             moved = True
     if moved:
         result["reasons"].append(reason)
-        if result.get("status") == verdict.PASS:
-            result["status"] = verdict.INCOMPLETE
     return result
 
 

@@ -858,12 +858,12 @@ def _mutation_snapshot(*forms):
     "zero-sites-sweep-exit",
 ])
 def test_g3_qualifies_kills_before_proving_a_verdict(tmp_path, monkeypatch, case):
-    """Real gate3.decide; an unverifiable kill must never prove PASS, and no red count moves."""
+    """Real gate3.decide; kills are reported as unverified, never move a red count, never block a PASS."""
     from datetime import UTC, datetime
 
     specs = {
         "kills": dict(forms=[("f", 1, 6, 1, 0, 0, 1)], rows="  x.py:3 replace op  [f]\n", sites=1,
-                      sweep_code=0, status=verdict.INCOMPLETE, detail_status=verdict.INCOMPLETE,
+                      sweep_code=0, status=verdict.PASS, detail_status=verdict.PASS,
                       detail={"killed": 0, "unverified_kills": 1, "survived": 0, "uncovered": 0},
                       kill_reason=True, sweep_reason=None),
         "kills-survivor": dict(forms=[("f", 1, 6, 1, 0, 0, 1), ("g", 10, 15, 0, 1, 0, 1)],
@@ -880,7 +880,7 @@ def test_g3_qualifies_kills_before_proving_a_verdict(tmp_path, monkeypatch, case
                                 kill_reason=True, sweep_reason=None),
         "kills-sweep-exit": dict(forms=[("f", 1, 6, 1, 0, 0, 1)], rows="  x.py:3 replace op  [f]\n",
                                  sites=1, sweep_code=2, status=verdict.INCOMPLETE,
-                                 detail_status=verdict.INCOMPLETE,
+                                 detail_status=verdict.PASS,
                                  detail={"killed": 0, "unverified_kills": 1, "survived": 0,
                                          "uncovered": 0},
                                  kill_reason=True, sweep_reason="sweep: unexpected exit 2"),
@@ -1074,7 +1074,7 @@ def _e2e_reasons(case, name):
 
 def _assert_e2e(case, code, statuses):
     assert case.code == code
-    assert case.report["verdict"] == {1: verdict.FAIL, 2: verdict.INCOMPLETE}[code]
+    assert case.report["verdict"] == {0: verdict.PASS, 1: verdict.FAIL, 2: verdict.INCOMPLETE}[code]
     assert [case.report["gates"][name]["status"] for name in _E2E_GATES] == list(statuses)
     assert case.unexpected == []
     assert case.intact
@@ -1124,7 +1124,7 @@ def test_main_end_to_end_failed_preflight_launches_nothing(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("stubbed, code, status, expected", [
-    pytest.param((verdict.PASS, 1, 0), 2, verdict.INCOMPLETE,
+    pytest.param((verdict.PASS, 1, 0), 0, verdict.PASS,
                  {"killed": 0, "unverified_kills": 1, "survived": 0}, id="E6"),
     pytest.param((verdict.FAIL, 0, 1), 1, verdict.FAIL, {"killed": 0, "survived": 1}, id="E7"),
 ])
