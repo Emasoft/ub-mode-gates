@@ -4,7 +4,7 @@ title: Verify and document distribution
 column: todo
 status: tasked
 created: 2026-12-03T00:29:35+0100
-updated: 2026-12-03T00:29:35+0100
+updated: 2026-12-13T01:51:43+0100
 current-owner: user
 created-by: user
 task-type: audit
@@ -36,3 +36,4 @@ Install reproduces outside the checkout; every prior proof linked; unsupported p
 ## Approval log
 
 - 2026-12-03T00:29:35+0100 — MANDATE issued by user (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-12-13 OWNER ORDER, verbatim: 'resume the pending tasks and complete them all. complete all TRDDs and audit all functionalities and skills. ensure the skills are covering all functionalities, and are able to enable and disable them.  fix all open issues on the github repo. then publish and install the new version of the plugin on Emasoft/ub-mode-gates repo.' Recorded by the agent. This is the separate authorization that TRDD-C5JBSYY1 requires for push, release and install; scope of that authorization: the Emasoft/ub-mode-gates repo and this user's Claude install; no push to the upstream origin.

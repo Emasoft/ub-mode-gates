@@ -4,7 +4,7 @@ title: Prove isolated transaction and evidence ownership
 column: todo
 status: tasked
 created: 2026-12-03T00:26:33+0100
-updated: 2026-12-10T17:17:02+0100
+updated: 2026-12-13T01:56:43+0100
 current-owner: user
 created-by: user
 task-type: security
@@ -34,6 +34,7 @@ Direct edits, shell/background descendants, native agents/tools, absent or disab
 ## Approval log
 
 - 2026-12-03T00:26:33+0100 — MANDATE issued by user (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-12-13 AGENT DECISION under the owner order recorded on TRDD-HAQ8AU6A ('you must decide and solve all issues by yourself'): scope is LAZY for this release. Facts: T8 (a hook can stop LAZY, not HOSTILE) and T7 (the receipt prototype protects only by a separate user id); a HOSTILE build needs a container, VM or second OS user, which a plugin cannot install reproducibly on any machine. The HOSTILE half is split to TRDD-PCZ12Q5J (backburner). Exit gate of this card is narrowed to: derived changed set, tree-bound receipt, automatic trigger, commit/push check, forged and stale receipt rejected, boundary documented as not tamper-proof. The owner can veto and restore HOSTILE.
 
 ## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-12-10
 
@@ -41,6 +42,7 @@ Direct edits, shell/background descendants, native agents/tools, absent or disab
 - RECEIVED from NPT 1 as exit gate items of this card: a commit and a push without a current receipt are refused when made directly, through a script file, through sh -c, through a subprocess, from a background task, through an MCP tool and from another terminal; a forged receipt is rejected; what is unprotected with the mod absent, skipped or timed out is checked against a run. FIRST STEP: the threat model. Under bypassPermissions the agent can write any receipt store, so a lazy agent and a hostile agent lead to different builds.
 - 2026-12-10: FIRST STEP done, see ## Threat model (end of card). NEXT ACTION: measure whether OS-level isolation is needed (open question 1), starting from the container prototype. Agent reading, not an owner decision: the body asks for the HOSTILE scope, with a separate OS identity owning evidence and receipts. The owner may narrow the scope to LAZY. The code facts come partly from the uncommitted step 6f draft.
 - 2026-12-10: the leaking copies named in T10 were moved to .trashcan/20261210_171614+0100; scripts_dev has no env -u PYTHONPATH line left.
+- 2026-12-13: SCOPE DECIDED, LAZY (see Approval log). HOSTILE moved to TRDD-PCZ12Q5J. The body Goal, Requirements and Exit gate are read as narrowed there. NEXT ACTION: receipt (tree-bound, written by the mod's hook module under the plugin data folder) and the commit/push check, built under TRDD-HAQ8AU6A.
 
 ## Threat model
 
