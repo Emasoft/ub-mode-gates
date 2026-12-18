@@ -4,7 +4,7 @@ title: Pin runners and prove gate verdicts
 column: dev
 status: tasked
 created: 2026-12-03T00:27:48+0100
-updated: 2026-12-18T13:49:36+0100
+updated: 2026-12-18T14:21:34+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -80,6 +80,7 @@ Fixtures: raw CRAP rounding to 10, failed coverage with low score, stale/forged 
 2026-12-18 all 13 ub_gates modules have crapper under 10, no dryer candidate, and a mutant sweep with 0 survivors and 0 uncovered (gate3 rerun at ed749f9, lcov classify verdict toolside gate2 at 184ed57, adapter at c91acad, manifest at 0ee3947, gate1 setup_tools edn preflight workcopy from the 09:56 sweep). Timeout kills excluded only for edn lcov classify verdict toolside. hooks/*.mjs not gated yet.
 2026-12-18 ubs on scripts/ub_gates/workcopy.py at HEAD: exit 0, 0 critical, no ubs:ignore mark in the file. The 2026-12-10 question to the owner about two critical findings in that file is closed: they no longer occur.
 2026-12-18 exit gate evidence (worker report, stubbed test = partial unless a real tool run is recorded): 10 of 12 items met. Green path: also met live through the installed mod 0.2.0 (probe session, FAIL then PASS; interpretAdapter passes only on adapter exit 0); the A-G1 fixture row itself is still not run. Forged evidence: AGENT DECISION, owner can overrule - receipt forgery is rejected (kit tests, TRDD-UN00T1V6), forged coverage or results by a hostile agent belong to TRDD-PCZ12Q5J. Warnings with empty output: AGENT DECISION, owner can overrule - the D3 silent syntax error stands in, since the pinned dryer emits no warning for Python. STILL OPEN: live adapter rows not run (A-TESTNAME, A-PTH, A-FRESH, A-STALE, A-M12, batch-1 rows but A-D2), live mutation sweep, fixture M13, one-overlay proof, setup proofs (repeat, interrupt, tampered files), load guard not built.
+2026-12-18 DEFECT (row A-PTH), in published 0.2.0: a tool folder whose ub-tools.pth points crapper at a modified copy outside the checked clone passes setup_tools --check (ok true) and the adapter returns PASS; the tool interpreter was confirmed to import the modified copy. Expected: INCOMPLETE with no tool invoked. Fix in preflight.tool_env_reasons in progress. Also from the live rows, not yet analysed: A-C6 and A-D4 exit 2 where FAIL was registered.
 
 ## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-12-10
 
