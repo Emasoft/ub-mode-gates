@@ -91,10 +91,11 @@ ON; type `/ub-mode enable` or `/ub-mode disable` to rewrite it.
 
 This is a hold for an agent that skips the gates, not a security boundary.
 It does not cover: the plugin or its mods turned off, a user interrupt (no stop
-fires, so no receipt is written), a commit from another terminal, or a commit
-made through a form the shell parser misses (a script file, `sh -c`, a
-subprocess). The `git commit` and `git push` check reads the command text and
-is best effort. An edit and a commit chained in one command pass that check,
+fires, so no receipt is written), a commit or push from another terminal or
+through a tool other than Bash (the Monitor tool or an MCP server), or one made through
+a form the shell parser misses (a script file, `sh -c`, a subprocess). The
+`git commit` and `git push` check reads the command text and is best effort. An
+edit and a commit chained in one command pass that check,
 but the next stop gates every file changed since the last receipt. A push
 chained into that same command (edit, commit and push) goes out before any
 stop, so it is not covered.
