@@ -4,7 +4,7 @@ title: Pin runners and prove gate verdicts
 column: dev
 status: tasked
 created: 2026-12-03T00:27:48+0100
-updated: 2026-12-13T04:00:27+0100
+updated: 2026-12-18T10:49:06+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -74,6 +74,7 @@ Fixtures: raw CRAP rounding to 10, failed coverage with low score, stale/forged 
 - 2026-12-13 agent decision, commit 4563ffd: a Gate 3 PASS that rests on kills stays PASS; the kill count moves to unverified_kills with a note (option a, AGENTS.md meaning of killed). Exit 0 was unreachable before this. Not yet proven live; sweeps must run at low load because a timeout now counts as a kill. Owner can veto.
 - 2026-12-13 LIVE NEGATIVES (adapter at commit 32cd06e, nothing stubbed, fixture with a changed calc.py and test, tool folder built by setup_tools): A-PIN (dryer head moved to a new clean commit) exit 2, reason 'dryer: clone head is not the pinned commit ad371d46...'; A-DIRTY (untracked file in the crapper clone) exit 2, reason 'crapper: clone is dirty or its state cannot be read'; A-GRAMMAR (one byte appended to the grammar library) exit 2, reason 'grammar: ...libtree_sitter_python_orchard.dylib is missing or differs from its recorded sha256'. In all three every gate was INCOMPLETE with 'preflight did not pass' and no tool was launched. Records: reports_dev/ub-runner/20261213_neg/. Still open: A-BRANCH, A-TESTNAME, the exact-0.8 dryer pair, exit 0 on a real sweep (machine load was 100-260, so sweeps were not run: a timeout now counts as a kill).
 - 2026-12-13 LIVE ROWS A-D2 and A-BRANCH (no sweep, nothing stubbed, tool folder from setup_tools). A-D2: the exact pair found by scripts_dev/npt3/d2_search.py (seed 20261203, attempt 20, intersection 60, union 75, jaccard 0.8) as pair.py with a test: g1 PASS (two functions, complexity 1, 11 of 11 lines), g2 FAIL 'pair.py:1-11 and pair.py:14-24 are duplicates at 0.8', g3 INCOMPLETE (policy), verdict FAIL, exit 1; as predicted. A-BRANCH (pyproject.toml with branch = true, one function with an if, both branches tested): FIRST RUN FOUND A DEFECT, g1 INCOMPLETE 'crapper evidence invalid: invalid literal for int() with base 10: jump to line 3', because coverage.py 7.18 writes free text in the branch field of BRDA records and lcov._parse_brda required an integer; fixed in commit 7288f02 (the label is accepted as text and only a missing label is refused; test added). Rerun on a clean fixture: g1 PASS, sign complexity 2, covered 2 of 2, g2 PASS, g3 INCOMPLETE (policy), exit 2 as predicted. NOTE: an untracked binary .coverage file in a project makes the run INCOMPLETE at preflight ('.coverage: is not readable UTF-8 text'); this fails closed and is documented as a limit, projects should gitignore it. Records: reports_dev/ub-runner/20261213_rows/.
+2026-12-18 sweep of 8 modules (records selfgate/*-20261218_*): steps 01-04 exit 0 on all. Mutant sweep exit 0 on gate1, setup_tools, edn, preflight, workcopy. Exit 3 on gate3 (2 survivors) and manifest (1), all equivalent mutants, and on adapter (real survivors). Timeout kills excluded only for edn. lcov, classify, verdict, toolside, gate2 not rerun.
 
 ## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-12-10
 
