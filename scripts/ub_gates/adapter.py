@@ -29,6 +29,11 @@ WORKERS = 1
 GRANTS = ("project_python", "collection", "baseline", "crapper_coverage", "mutation_sweep")
 _COLLECTED = re.compile(r"^\s*(\d+)\s+tests? collected\b.*$")
 _NO_TESTS = re.compile(r"^\s*no tests collected\b.*$")
+# Second value of _g1 when crapper ran clean but the tests collected no
+# coverage: gate 3 then judges from the scan alone, since every site is uncovered.
+NO_COVERAGE_DATA = "no coverage data"
+# Directory names crapper (discover.TEST_DIRS) treats as test-only and never measures.
+_CRAPPER_TEST_DIRS = frozenset({"test", "tests", "spec", "specs", "__tests__"})
 
 
 def _gate(status, reason):
@@ -557,7 +562,8 @@ def _g1(folder, sources, tools_root, limits, grant, seal):
     .coverage data file. The seal re-check after the launch is what makes the
     bytes trusted; freshness still comes from the mtimes the gate compares.
     The second return value is the reusable (digest, functions) pair the
-    mutation gate needs, or None when the verdict is not reusable.
+    mutation gate needs, NO_COVERAGE_DATA when the tests collected no coverage,
+    or None when the verdict is not reusable.
     """
     blocked = _g1_blocked(folder, sources, grant)
     if blocked:
@@ -627,8 +633,29 @@ def _g1_assess(folder, sources, launch, started, output):
     entries = gate1.parse_entries(entry_bytes.decode("utf-8"))
     fresh = _crap_fresh(folder, started, coverage_fresh, report_bytes, output)
     result_gate, reusable = gate1.assess(sources, functions, entries, records, output, fresh)
+    if _no_coverage(sources, report_bytes, fresh, output, result_gate):
+        return result_gate, NO_COVERAGE_DATA
     reusable_pair = (report_digest, functions) if reusable and report_digest is not None else None
     return result_gate, reusable_pair
+
+
+def _no_coverage(sources, report_bytes, fresh, output, result_gate):
+    """True when a fresh, judged crapper run wrote no report because the tests collected no data.
+
+    Crapper leaves a test-named file out of --source, so its "no data" proves
+    nothing about such a file; one test-named source keeps the old behaviour.
+    """
+    if report_bytes is not None or not fresh or any(map(_crapper_skips, sources)):
+        return False
+    return gate1._zero_data(output) and result_gate["status"] != verdict.INCOMPLETE
+
+
+def _crapper_skips(name):
+    """Crapper discover.is_test_file for a relative Python path: such a file is never measured."""
+    path = PurePosixPath(name)
+    if path.name == "conftest.py" or path.name.endswith("_test.py") or path.name.startswith("test_"):
+        return True
+    return any(part in _CRAPPER_TEST_DIRS for part in path.parts)
 
 
 def _g2(folder, sources, tools_root, limits, grant, seal):
@@ -776,6 +803,22 @@ def _g3_sweep(folder, sources, tools_root, limits, seal, scanned):
     return _qualify_mutation_kills(gate3.decide(sources, scan, sweep, snapshots, (before, after), clean))
 
 
+def _g3_scan(folder, sources, tools_root, limits, seal):
+    """One sealed mutator --scan: (scan result, problem), problem is None when the scan can be trusted."""
+    scan_cmd = _tool_command(tools_root, "mutator", "--scan", *sources)
+    scan, issue, _modified = _sealed_run(seal, scan_cmd, folder, _environment(tools_root),
+                                         limits["seconds"], sources)
+    return scan, _scan_problem(scan, issue)
+
+
+def _g3_unrun(folder, sources, tools_root, limits, seal):
+    """No coverage data: every scanned site is uncovered, so the scan decides and no sweep runs."""
+    scan, problem = _g3_scan(folder, sources, tools_root, limits, seal)
+    if problem:
+        return _gate(verdict.INCOMPLETE, problem)
+    return gate3.decide_unrun(sources, scan)
+
+
 def _g3(folder, sources, tools_root, limits, grants, baseline, reuse, seal):
     """Mutation evidence behind the seal, with exact per-source EDN declarations.
 
@@ -785,20 +828,20 @@ def _g3(folder, sources, tools_root, limits, grants, baseline, reuse, seal):
     parent are declared; an empty directory admits no children, and every child
     would be an undeclared entry the seal rejects one by one. The declared EDN
     files come from the functions helper namespaces carried with the reusable
-    G1 digest, never from a filename guess.
+    G1 digest, never from a filename guess. When reuse is NO_COVERAGE_DATA the
+    tests collected no coverage, so the scan alone decides and no sweep runs.
     """
     blocked = _g3_input_gate(sources) or _g3_policy_gate(grants, baseline, reuse)
     blocked = blocked or _g3_missing_gate(folder, sources)
     if blocked:
         return blocked
     try:
+        if reuse == NO_COVERAGE_DATA:
+            return _g3_unrun(folder, sources, tools_root, limits, seal)
         coverage_digest, functions = reuse
         _require_coverage(seal, folder, coverage_digest, "before mutation scan")
         declarations = _mutation_files(functions, sources)
-        scan_cmd = _tool_command(tools_root, "mutator", "--scan", *sources)
-        scan, issue, _modified = _sealed_run(seal, scan_cmd, folder, _environment(tools_root),
-                                             limits["seconds"], sources)
-        problem = _scan_problem(scan, issue)
+        scan, problem = _g3_scan(folder, sources, tools_root, limits, seal)
         if problem:
             return _gate(verdict.INCOMPLETE, problem)
         return _g3_sweep(folder, sources, tools_root, limits, seal, (coverage_digest, declarations, scan))

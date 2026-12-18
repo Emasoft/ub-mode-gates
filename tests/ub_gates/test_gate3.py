@@ -310,3 +310,31 @@ def test_form_without_proven_freshness_proves_no_survivor(options, stamp):
 def test_single_line_form_span_is_valid():
     result = decide(block(row()), {"x.edn": snapshot(form(start=3, end=3))})
     assert result["status"] == verdict.PASS
+
+def unrun(output, *, changed=(FILE,), code=0):
+    return gate3.decide_unrun(changed, (code, output, False))
+
+
+def test_unrun_counts_every_scanned_site_as_uncovered():
+    result = unrun(block(row(), row(12, "g")))
+    assert result["status"] == verdict.FAIL
+    assert detail(result)["uncovered"] == 2
+    has_reason(result, f"{FILE}: 2 mutation sites uncovered: the test run collected no coverage data")
+
+
+def test_unrun_file_without_sites_is_not_applicable():
+    result = unrun(block())
+    assert result["status"] == verdict.NOT_APPLICABLE
+    assert detail(result)["uncovered"] == 0
+
+
+@pytest.mark.parametrize("output, code, reason", [
+    (block(), 1, "scan: unexpected exit 1"),
+    (f"Skipping {FILE}: no supported forms\n", 0, f"scan: Skipping {FILE}"),
+    (block(row(), count=2), 0, "scan declared 2 sites but listed 1"),
+])
+def test_unrun_is_incomplete_when_the_scan_cannot_be_trusted(output, code, reason):
+    result = unrun(output, code=code)
+    assert result["status"] == verdict.INCOMPLETE
+    assert detail(result)["uncovered"] == 0
+    has_reason(result, reason)

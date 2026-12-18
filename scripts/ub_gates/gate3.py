@@ -327,6 +327,32 @@ def decide(changed, scan, sweep, snapshots, window, storage_clean):
     return _verdict(sweep[0], reasons, results)
 
 
+def decide_unrun(changed, scan):
+    """Judge a scan when the test run collected no coverage data, so no sweep ran.
+
+    With no coverage every listed site is uncovered; the scan rows still have
+    to reconcile with their header, or the file stays INCOMPLETE.
+    """
+    code, output, _ = scan
+    files = sorted(set(changed))
+    reasons = _run_reasons("scan", scan, (0,))
+    blocks = _scan_blocks(output, reasons)
+    reasons.extend(f"{file}: unexpected scan header" for file in sorted(blocks.keys() - set(files)))
+    results = {file: _unrun_file(file, blocks[file]) for file in files}
+    for line in output.splitlines():
+        _attach_skip("scan", line, reasons, results)
+    return _verdict(code, reasons, results)
+
+
+def _unrun_file(file, blocks):
+    result = _File()
+    rows = _scan_file(file, blocks, result)
+    result.counts["uncovered"] = len(rows)
+    if rows:
+        result.reasons.append(f"{file}: {len(rows)} mutation sites uncovered: the test run collected no coverage data")
+    return result
+
+
 def _survivor_issue(code, results, reasons):
     if code == 3 and not any(result.counts["survived"] for result in results.values()):
         reasons.append("sweep: exit 3 without a corroborated survivor")

@@ -1580,3 +1580,109 @@ def test_run_gates_runs_the_gates_only_when_a_change_has_sources(monkeypatch, so
 def test_arguments_require_the_project_root():
     with pytest.raises(SystemExit):
         adapter._arguments([])
+
+ZERO_DATA = "coverage lcov exited 1: No data was collected.\n"
+
+
+def _zero_data_run(tmp_path, monkeypatch, sources, *, report=None, fresh_entries=True, scan_output="", listed=None):
+    """Fake crapper, helper and mutator launches for a test run that collected no coverage.
+
+    listed names the sources that hold a function; crapper writes one entry for each.
+    """
+    listed = sources if listed is None else listed
+    for name in sources:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("def f():\n    return 0\n" if name in listed else "X = 1\n")
+    metrics = tmp_path / ".metrics/crap.edn"
+    metrics.parent.mkdir()
+    rows = "".join(f"  {{:name \"f\", :namespace \"{Path(name).stem}\", :complexity 1, :coverage 0.0, :crap 2.0}}\n"
+                   for name in listed)
+    metrics.write_text("{:entries [\n" + rows + "]}\n", encoding="utf-8")
+    coverage = tmp_path / "target/coverage/python/lcov.info"
+    if report is not None:
+        coverage.parent.mkdir(parents=True)
+        coverage.write_bytes(report)
+    functions = {name: [{"name": "f", "namespace": Path(name).stem, "start_line": 1, "end_line": 2, "complexity": 1}]
+                 if name in listed else [] for name in sources}
+    launches = []
+
+    def run(_seal, command, *_args, **_kwargs):
+        launches.append(command)
+        if "crapper" in command:
+            stamp = time.time() + 1
+            for item in (metrics, coverage) if fresh_entries else ():
+                if item.exists():
+                    os.utime(item, (stamp, stamp))
+            return (2, ZERO_DATA, False), None, False
+        if "functions" in command:
+            return (0, json.dumps(functions), False), None, False
+        if "--scan" in command:
+            return (0, scan_output, False), None, False
+        raise AssertionError(command)
+
+    monkeypatch.setattr(adapter, "_sealed_run", run)
+    return launches
+
+
+def test_no_coverage_data_lets_the_scan_alone_fail_gate_3(tmp_path, monkeypatch):
+    sources = ["x.py"]
+    launches = _zero_data_run(tmp_path, monkeypatch, sources,
+                              scan_output="Scan: 1 mutation sites in x.py\n  x.py:2 replace op  [f]\n")
+    limits = {"seconds": 1, "max_workers": 1}
+    seal = _passthrough_seal(tmp_path)
+    gate, reuse = adapter._g1(tmp_path, sources, tmp_path, limits, True, seal)
+    assert gate["status"] != verdict.INCOMPLETE, gate["reasons"]
+    assert reuse == adapter.NO_COVERAGE_DATA
+    result = adapter._g3(tmp_path, sources, tmp_path, limits, {"mutation_sweep": True}, verdict.PASS, reuse, seal)
+    assert result["status"] == verdict.FAIL, result["reasons"]
+    assert result["details"]["files"]["x.py"]["uncovered"] == 1
+    assert any("--scan" in command for command in launches)
+    assert not any("--mutate-all" in command for command in launches)
+
+
+@pytest.mark.parametrize("sources, options, judged", [
+    (["x.py"], {"report": b"SF:other.py\nDA:1,1\nend_of_record\n"}, False),
+    (["x.py"], {"fresh_entries": False}, False),
+    # Judged by gate 1, so only the test-named exclusion keeps NO_COVERAGE_DATA out.
+    (["pkg/tests/helper.py", "calc.py"], {"listed": ["calc.py"]}, True),
+])
+def test_no_coverage_data_needs_no_report_a_judged_run_and_no_test_named_source(tmp_path, monkeypatch, sources, options, judged):
+    _zero_data_run(tmp_path, monkeypatch, sources, **options)
+    gate, reuse = adapter._g1(tmp_path, sources, tmp_path, {"seconds": 1, "max_workers": 1}, True,
+                              _passthrough_seal(tmp_path))
+    assert (gate["status"] != verdict.INCOMPLETE) is judged, gate["reasons"]
+    if not judged:
+        assert "coverage data file is missing or not newer than the run" in gate["reasons"]
+    assert reuse != adapter.NO_COVERAGE_DATA
+
+
+@pytest.mark.parametrize("sources, report, fresh, output, status, expected", [
+    (["x.py"], None, True, ZERO_DATA, verdict.PASS, True),
+    (["x.py"], b"lcov", True, ZERO_DATA, verdict.PASS, False),
+    (["x.py"], None, False, ZERO_DATA, verdict.PASS, False),
+    (["x.py"], None, True, "", verdict.PASS, False),
+    (["x.py"], None, True, ZERO_DATA, verdict.INCOMPLETE, False),
+    (["pkg/tests/helper.py", "calc.py"], None, True, ZERO_DATA, verdict.PASS, False),
+])
+def test_no_coverage_needs_every_condition(sources, report, fresh, output, status, expected):
+    assert adapter._no_coverage(sources, report, fresh, output, {"status": status}) is expected
+
+
+@pytest.mark.parametrize("name, skipped", [
+    ("conftest.py", True), ("a/calc_test.py", True), ("test_calc.py", True), ("test/calc.py", True),
+    ("pkg/tests/calc.py", True), ("spec/calc.py", True), ("specs/calc.py", True), ("__tests__/calc.py", True),
+    ("calc.py", False), ("pkg/testing/calc.py", False), ("contest.py", False),
+])
+def test_crapper_skips_follows_the_crapper_test_rule(name, skipped):
+    assert adapter._crapper_skips(name) is skipped
+
+
+@pytest.mark.parametrize("grants, baseline", [({}, verdict.PASS), ({"mutation_sweep": True}, verdict.FAIL)])
+def test_no_coverage_data_still_needs_the_grant_and_a_green_baseline(tmp_path, monkeypatch, grants, baseline):
+    (tmp_path / "x.py").write_text("x = 1\n")
+    launches = []
+    monkeypatch.setattr(adapter, "_sealed_run", lambda _seal, command, *_args, **_kwargs: launches.append(command))
+    result = adapter._g3(tmp_path, ["x.py"], tmp_path, {"seconds": 1, "max_workers": 1}, grants, baseline,
+                         adapter.NO_COVERAGE_DATA, _passthrough_seal(tmp_path))
+    assert result["status"] == verdict.INCOMPLETE
+    assert launches == []

@@ -86,13 +86,20 @@ def fetch_tool(root, name):
 
 
 def make_env(root, lock=LOCK_DIR):
-    """The tool interpreter with the hash-pinned requirements; an interpreter already there is kept."""
+    """The tool interpreter holding exactly the hash-pinned requirements; an env already locked is kept.
+
+    Why: an interpreter that is already there may hold other package versions, and preflight refuses
+    that env; sync installs the pins and removes every other distribution, so a drifted env is repaired.
+    uv pip sync takes the lock as a positional file: it refuses -r (uv 0.13.9).
+    """
     python = root / preflight.TOOL_PYTHON
-    if python.is_file():
-        return
-    _run(["uv", "venv", "--python", PYTHON_VERSION, str(root / "envs" / "ub")])
+    if not python.is_file():
+        _run(["uv", "venv", "--python", PYTHON_VERSION, str(root / "envs" / "ub")])
     requirements = lock / "requirements.lock"
-    _run(["uv", "pip", "install", "--python", str(python), "--require-hashes", "--no-deps", "-r", str(requirements)])
+    site, _ = preflight._site_listing(root)
+    if site is not None and preflight.packages_locked(site, requirements):
+        return
+    _run(["uv", "pip", "sync", "--python", str(python), "--require-hashes", str(requirements)])
 
 
 def write_pth(root):

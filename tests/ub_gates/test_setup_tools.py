@@ -144,25 +144,46 @@ def test_fetch_tool_refuses_a_dirty_clone_at_the_pin_without_touching_it(tmp_pat
     assert runs.calls == [] and (folder / "edited.py").read_text() == "x"
 
 
-def test_make_env_keeps_an_interpreter_that_is_already_there(tmp_path, monkeypatch):
-    python = tmp_path / preflight.TOOL_PYTHON
+def _locked_env(root, *dist_infos):
+    """An interpreter, a site folder holding the given dist-info folders, and a lock of two pins."""
+    python = root / preflight.TOOL_PYTHON
     python.parent.mkdir(parents=True)
     python.write_text("")
+    site = root / "envs" / "ub" / "lib" / "python3.13" / "site-packages"
+    site.mkdir(parents=True)
+    for name in dist_infos:
+        (site / name).mkdir()
+    (root / "lock").mkdir()
+    (root / "lock" / "requirements.lock").write_text("tree-sitter==0.27.0 \\\n    --hash=sha256:aa\nb==2\n")
+
+
+def test_make_env_keeps_an_env_that_holds_exactly_the_locked_packages(tmp_path, monkeypatch):
+    _locked_env(tmp_path, "tree_sitter-0.27.0.dist-info", "b-2.dist-info")
     runs = _Runs()
     monkeypatch.setattr(setup_tools, "_run", runs)
     setup_tools.make_env(tmp_path, tmp_path / "lock")
     assert runs.calls == []
 
 
-def test_make_env_creates_the_venv_then_installs_the_hashed_requirements(tmp_path, monkeypatch):
+def test_make_env_syncs_a_drifted_env_without_making_a_new_venv(tmp_path, monkeypatch):
+    _locked_env(tmp_path, "tree_sitter-0.26.0.dist-info", "b-2.dist-info")
+    runs = _Runs()
+    monkeypatch.setattr(setup_tools, "_run", runs)
+    setup_tools.make_env(tmp_path, tmp_path / "lock")
+    assert [call[0] for call in runs.calls] == [
+        ["uv", "pip", "sync", "--python", str(tmp_path / preflight.TOOL_PYTHON), "--require-hashes",
+         str(tmp_path / "lock" / "requirements.lock")],
+    ]
+
+
+def test_make_env_creates_the_venv_then_syncs_the_hashed_requirements(tmp_path, monkeypatch):
     runs = _Runs()
     monkeypatch.setattr(setup_tools, "_run", runs)
     setup_tools.make_env(tmp_path, tmp_path / "lock")
     python = str(tmp_path / preflight.TOOL_PYTHON)
     assert [call[0] for call in runs.calls] == [
         ["uv", "venv", "--python", "3.13", str(tmp_path / "envs" / "ub")],
-        ["uv", "pip", "install", "--python", python, "--require-hashes", "--no-deps",
-         "-r", str(tmp_path / "lock" / "requirements.lock")],
+        ["uv", "pip", "sync", "--python", python, "--require-hashes", str(tmp_path / "lock" / "requirements.lock")],
     ]
 
 

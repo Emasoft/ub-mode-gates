@@ -19,7 +19,9 @@ from scripts.ub_gates import preflight
 
 NAMES = ("crapper", "dryer", "mutator")
 GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
-ENV_OK = {"pth": True, "no_customize": True, "isolated": True}
+ENV_OK = {"pth": True, "no_customize": True, "isolated": True, "locked": True}
+# The dist-info folders of the two pins of tools/lock/requirements.lock.
+DIST_INFOS = ("tree_sitter-0.27.0.dist-info", "tree_sitter_language_pack-1.29.0.dist-info")
 
 
 def _tools(**overrides):
@@ -1112,6 +1114,8 @@ def _env(root, pth_root=None, cfg="include-system-site-packages = false\n"):
     lines = [str((pth_root or root) / name / "src") for name in NAMES]
     (site / "ub-tools.pth").write_text("\n".join(lines) + "\n", encoding="utf-8")
     (root / "envs" / "ub" / "pyvenv.cfg").write_text(cfg, encoding="utf-8")
+    for name in DIST_INFOS:
+        (site / name).mkdir()
     return site
 
 
@@ -1121,12 +1125,12 @@ def test_env_reasons_name_every_fact_that_fails_or_is_missing():
     assert preflight._env_reasons({**ENV_OK, "no_customize": False}) == [preflight.ENV_REASONS["no_customize"]]
 
 
-@pytest.mark.parametrize("key", ["pth", "no_customize", "isolated"])
+@pytest.mark.parametrize("key", ["pth", "no_customize", "isolated", "locked"])
 def test_check_reports_each_tool_env_fact(key):
     assert preflight.check(_facts(tool_env={**ENV_OK, key: False})) == [preflight.ENV_REASONS[key]]
 
 
-def test_check_without_a_tool_env_fact_fails_all_three():
+def test_check_without_a_tool_env_fact_fails_every_one():
     facts = _facts()
     del facts["tool_env"]
     assert preflight.check(facts) == list(preflight.ENV_REASONS.values())
@@ -1148,14 +1152,14 @@ def test_tool_env_facts_accept_a_symlinked_tool_root_on_both_sides(tmp_path):
 
 
 def test_tool_env_facts_of_an_empty_folder_fail_all(tmp_path):
-    assert preflight.tool_env_facts(tmp_path) == {"pth": False, "no_customize": False, "isolated": False}
+    assert preflight.tool_env_facts(tmp_path) == {"pth": False, "no_customize": False, "isolated": False, "locked": False}
 
 
 def test_tool_env_facts_with_two_site_packages_folders_fail(tmp_path):
     _env(tmp_path)
     (tmp_path / "envs" / "ub" / "lib" / "python3.12" / "site-packages").mkdir(parents=True)
     facts = preflight.tool_env_facts(tmp_path)
-    assert facts["pth"] is False and facts["no_customize"] is False
+    assert facts["pth"] is False and facts["no_customize"] is False and facts["locked"] is False
 
 
 @pytest.mark.parametrize("name", ["evil.pth", ".hidden.pth", "UB-EXTRA.PTH"])
@@ -1236,6 +1240,73 @@ def test_tool_env_facts_with_a_bin_pyvenv_cfg_fail(tmp_path):
     (tmp_path / "envs" / "ub" / "bin").mkdir()
     (tmp_path / "envs" / "ub" / "bin" / "pyvenv.cfg").write_text("include-system-site-packages = false\n")
     assert preflight.tool_env_facts(tmp_path)["isolated"] is False
+
+
+# A lock written the way uv pip compile writes it, with a blank line and a comment that looks like a pin.
+LOCK_TEXT = (
+    "# header\n# old==1.0\n\ntree-sitter==0.27.0 \\\n    --hash=sha256:aa\n    # via x\n"
+    "tree-sitter-language-pack==1.29.0 \\\n    --hash=sha256:bb\n"
+)
+
+
+def test_packages_locked_accepts_exactly_the_pins_of_the_lock(tmp_path):
+    site = _env(tmp_path / "tools")
+    lock = tmp_path / "requirements.lock"
+    lock.write_text(LOCK_TEXT, encoding="utf-8")
+    assert preflight.packages_locked(site, lock) is True
+    assert preflight.packages_locked(site) is True
+
+
+def test_packages_locked_compares_names_the_way_dist_info_spells_them(tmp_path):
+    (tmp_path / "zope_interface-6.0.dist-info").mkdir()
+    lock = tmp_path / "requirements.lock"
+    lock.write_text("Zope.Interface==6.0\n", encoding="utf-8")
+    assert preflight.packages_locked(tmp_path, lock) is True
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda site: (site / DIST_INFOS[0]).rename(site / "tree_sitter-0.26.0.dist-info"),
+        lambda site: (site / "pip-25.0.dist-info").mkdir(),
+        lambda site: (site / DIST_INFOS[1]).rmdir(),
+    ],
+    ids=["wrong-version", "extra-package", "missing-package"],
+)
+def test_tool_env_facts_with_packages_other_than_the_lock_fail(tmp_path, edit):
+    edit(_env(tmp_path))
+    assert preflight.tool_env_facts(tmp_path)["locked"] is False
+
+
+@pytest.mark.parametrize(
+    "make",
+    [lambda lock: lock.mkdir(), lambda lock: None, lambda lock: lock.write_text("# none\n    --hash=sha256:aa\n")],
+    ids=["unreadable", "missing", "pin-less"],
+)
+def test_packages_locked_with_a_lock_that_proves_nothing_fail_even_for_an_empty_site(tmp_path, make):
+    site = tmp_path / "site"
+    site.mkdir()
+    lock = tmp_path / "requirements.lock"
+    make(lock)
+    assert preflight.packages_locked(site, lock) is False
+
+
+def test_packages_locked_with_an_unreadable_site_folder_fail(tmp_path):
+    assert preflight.packages_locked(tmp_path / "absent") is False
+
+
+def test_tool_env_reasons_with_drifted_packages_launch_no_tool_interpreter(tmp_path, monkeypatch):
+    _forbid_spawn(monkeypatch)
+    site = _env(tmp_path)
+    (site / DIST_INFOS[0]).rename(site / "tree_sitter-0.26.0.dist-info")
+    (tmp_path / "grammar-home").mkdir()
+    monkeypatch.setattr(preflight, "clone_head", lambda folder: preflight.PINS[folder.name])
+    monkeypatch.setattr(preflight, "clone_dirty", lambda folder: False)
+    assert preflight.tool_env_reasons(tmp_path) == [
+        preflight.ENV_REASONS["locked"],
+        *(f"{name}: module not checked, the tool environment failed its file checks" for name in NAMES),
+        preflight.GRAMMAR_EMPTY_REASON,
+    ]
 
 
 def test_collect_with_a_failing_tool_env_launches_no_tool_interpreter_and_check_reports_it(tmp_path, monkeypatch):

@@ -26,10 +26,14 @@ TOOL_ENV = "envs/ub"
 SITE_GLOB = "envs/ub/lib/python*/site-packages"
 PTH_NAME = "ub-tools.pth"
 CUSTOMIZE_MODULES = ("sitecustomize", "usercustomize")
+# The exact pins setup_tools installs; the tool environment must hold these distributions and no other.
+REQUIREMENTS = Path(__file__).resolve().parents[2] / "tools/lock/requirements.lock"
+DIST_INFO = ".dist-info"
 ENV_REASONS = {
     "pth": f"tool env: site-packages must hold one .pth, {PTH_NAME}, naming exactly the three tool src folders",
     "no_customize": "tool env: site-packages holds a sitecustomize or usercustomize module",
     "isolated": "tool env: pyvenv.cfg does not set include-system-site-packages = false, or bin/pyvenv.cfg exists",
+    "locked": "tool env: installed packages differ from tools/lock/requirements.lock; run the ub-setup skill to repair, and if this reason stays delete envs/ub in the tool folder and run it again",
 }
 INTERPRETERS = (".venv/bin/python", "venv/bin/python")
 MARKER_FILES = ("pytest.ini", "conftest.py")
@@ -412,6 +416,33 @@ def _isolated(env):
     return values[-1:] == ["false"]
 
 
+def _normal(name):
+    """A distribution name the way the lock and a dist-info folder may each spell it."""
+    return name.lower().replace("-", "_").replace(".", "_")
+
+
+def _lock_pins(lock):
+    """(name, version) of every name==version line; hash, comment and option lines start with no letter."""
+    pairs = (line.split()[0].partition("==") for line in _text(lock).splitlines() if line[:1].isalnum())
+    return {(_normal(name), version) for name, sep, version in pairs if sep}
+
+
+def packages_locked(site, lock=REQUIREMENTS):
+    """The dist-info folders of the site folder name exactly the pins of the lock, name and version.
+
+    Why: an interpreter whose packages are not the pinned ones is not the proven tool environment, and
+    no other check reads the installed versions. A lock that cannot be read or holds no pin proves nothing,
+    and neither does a site folder that cannot be listed.
+    """
+    pins = _lock_pins(lock)
+    try:
+        names = os.listdir(site)
+    except OSError:
+        return False
+    stems = (name[: -len(DIST_INFO)].rpartition("-") for name in names if name.endswith(DIST_INFO))
+    return bool(pins) and {(_normal(name), version) for name, _, version in stems} == pins
+
+
 def tool_env_facts(tools_root):
     """Facts of the tool environment from plain file reads; the tool interpreter is not launched for them."""
     site, names = _site_listing(tools_root)
@@ -419,6 +450,7 @@ def tool_env_facts(tools_root):
         "pth": site is not None and _pth_holds(site, names, tools_root),
         "no_customize": site is not None and _no_customize(names),
         "isolated": _isolated(tools_root / TOOL_ENV),
+        "locked": site is not None and packages_locked(site),
     }
 
 

@@ -487,6 +487,16 @@ about it is stated here.
   run INCOMPLETE before any tool starts.
 - An untracked binary file such as `.coverage` makes the run INCOMPLETE at the
   preflight; keep such files in `.gitignore`.
+- The tool environment must hold exactly the package versions of
+  `tools/lock/requirements.lock`, or the run is INCOMPLETE. `ub-setup` repairs a
+  missing package; a repair of a wrong version is not tested. If the refusal
+  stays, move `envs/ub` out of the tool folder and run `ub-setup` again.
+- Not detected: tool files altered in place, a package without a `dist-info`
+  folder, a change in a tool clone that git ignores, a `sitecustomize` in the
+  base Python, and the `home` line of `pyvenv.cfg`. The tool interpreter starts
+  before the tool clones are checked.
+- When the tests collect no coverage data, gate 3 runs no mutant: every listed
+  site counts as uncovered.
 - Isolation is for a careless agent, not a hostile one.
 
 Run it by hand from outside the project, with the plugin on `PYTHONPATH`:
