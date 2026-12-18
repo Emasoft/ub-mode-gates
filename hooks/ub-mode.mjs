@@ -427,6 +427,14 @@ async function gitGuard($, calls) {
     if (!snap) return gitDenyMessage(call.sub, 'the work tree could not be fingerprinted')
     const rec = await receiptState($, ctx, snap)
     if (!rec.current) return gitDenyMessage(call.sub, rec.reason)
+    if (call.sub !== 'push') continue
+    // The receipt covers the work tree but a push sends commits: gated files that differ from HEAD mean the
+    // commits are not what was gated. Deletions count too, so no --diff-filter here.
+    const diff = await runGit($, ctx.root, ['diff', '--name-only', '-z', '--no-renames', snap.head, snap.tree]).catch(() => null)
+    if (!diff || diff.exitCode !== 0) return gitDenyMessage(call.sub, 'git could not compare HEAD with the gated work tree')
+    if (changeKind(parseNameZ(diff.stdout)).kind === 'gate') {
+      return 'ub-mode: git push refused: Python files differ from HEAD, so the commits to push are not the gated work tree. Commit them, then push.'
+    }
   }
   return ''
 }

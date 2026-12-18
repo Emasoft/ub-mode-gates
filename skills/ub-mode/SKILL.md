@@ -56,7 +56,8 @@ Anything else prints the usage line and changes nothing.
   not held.
 - **`git commit` and `git push`** in a Bash call are refused while no receipt
   covers the current tree. A commit of a green tree keeps its receipt, so the
-  push after it is allowed.
+  push after it is allowed. A push is also refused while Python files differ
+  from HEAD, because the commits would not be the gated work tree.
 - **One run at a time per project**, across sessions. A stop that finds a run in
   progress is blocked and told to wait.
 - **The state folder is off limits to the model**: any tool call that names it
@@ -109,9 +110,11 @@ starts OFF even when its main checkout is ON. A guard on Bash tool calls was
 reported to break worktree subagents (anthropics/claude-code issue 92533); that
 is not tested with this mod.
 
-So far this build has been checked with its test kit and headless
-`/ub-mode status` runs only: the stop hold has not been run in a live session
-yet, and the Desktop app and IDE extensions are not measured.
+Shown in a live terminal session (2026-12-18): enable; a red stop blocked on a
+surviving mutant and released once a test killed it; `git push` refused without
+a receipt; a commit made before enable gated at the first stop; status and
+disable. Not shown live: disable releasing a held stop, the push refusal for
+uncommitted gated files (test kit only), the Desktop app and IDE extensions.
 
 ## Troubleshooting
 

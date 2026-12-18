@@ -438,3 +438,15 @@ test('when git cannot list the unpushed commits the stop blocks and writes no re
   expect(w.receiptFiles()).toEqual([])
   expect(w.adapterRuns).toBe(0)
 })
+
+test('a push is refused while gated files differ from HEAD, a commit is not', async ($, on) => {
+  const w = new World()
+  install(on, w)
+  await command($, 'enable')
+  expect(blockOf(await stop($))).toBe('')
+  w.diff = 'calc.py\0'
+  expect(denyOf(await bash($, 'git push'))).toContain('differ from HEAD')
+  expect(denyOf(await bash($, 'git commit -am x'))).toBe('')
+  w.diff = 'notes.md\0'
+  expect(denyOf(await bash($, 'git push'))).toBe('')
+})
