@@ -326,3 +326,16 @@ test('a red Gate 2 lists its similar pairs, and a failed hook names its error ki
   assert.match(L.guardFailedMessage(null), /failed \(error\)/)
   assert.match(L.guardFailedMessage({ kind: 7 }), /failed \(error\)/)
 })
+
+test('safeJson and trimSlash at their edges; a quoted escape or a git call with no subcommand', () => {
+  const loop = {}
+  loop.self = loop
+  for (const [value, text] of [[{ a: 1 }, '{"a":1}'], [undefined, ''], [loop, '']]) assert.equal(L.safeJson(value), text)
+  for (const [path, trimmed] of [['/', '/'], ['/a//', '/a'], ['', ''], ['a/', 'a']]) assert.equal(L.trimSlash(path), trimmed, path)
+  const subs = (cmd) => L.guardedGitCalls(cmd).map((c) => c.sub)
+  assert.deepEqual(L.guardedGitCalls('git --no-pager push'), [{ sub: 'push', dir: null }])
+  for (const cmd of ['git --no-pager', 'git -C']) assert.deepEqual(subs(cmd), [], cmd)
+  assert.deepEqual(subs('git commit -m "say \\"hi; git push\\"" && git push'), ['commit', 'push'])
+  assert.deepEqual(subs("echo 'a\\b' && git push"), ['push'])
+  assert.deepEqual(subs('git push "a\\'), ['push'])
+})

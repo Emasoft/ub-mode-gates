@@ -9,11 +9,15 @@ From the repo root, one file at a time:
 
 ```bash
 node --test tests/mod/logic.test.mjs
+node --test tests/mod/hooks.test.mjs
 ```
 
 The decisions in `hooks/ub-mode-logic.mjs` (hashing and seals, receipts, the
 git output parsers, the `git commit`/`git push` detector, the state folder
 guard, the messages). Plain Node 22 or later, no packages.
+
+`hooks.test.mjs` runs the wiring in `hooks/ub-mode.mjs` under Node against a
+hand-written fake of the mods API. Its first test must stay first in the file.
 
 ```bash
 claude plugin test
@@ -26,7 +30,7 @@ python. It runs every `*.test.ts` under the folder you run it in, so run it in
 a folder that holds only the plugin's shipped files (a checkout without
 `reports_dev/`, whose spike files also end in `.test.ts`).
 
-Neither file opens a real file, process or socket, except the node test's one
+No test file opens a real file, process or socket, except the logic test's one
 synchronous read of the hooks module source.
 
 ## Limits, stated plainly
