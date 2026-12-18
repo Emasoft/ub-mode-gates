@@ -21,10 +21,26 @@ GIT_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
 GRAMMAR_DIR = "grammar-home"
 GRAMMAR_LOCK = "lock/grammar.lock.json"
 TOOL_PYTHON = "envs/ub/bin/python"
+# The tool environment as setup_tools writes it; read as plain files before its interpreter is ever launched.
+TOOL_ENV = "envs/ub"
+SITE_GLOB = "envs/ub/lib/python*/site-packages"
+PTH_NAME = "ub-tools.pth"
+CUSTOMIZE_MODULES = ("sitecustomize", "usercustomize")
+ENV_REASONS = {
+    "pth": f"tool env: site-packages must hold one .pth, {PTH_NAME}, naming exactly the three tool src folders",
+    "no_customize": "tool env: site-packages holds a sitecustomize or usercustomize module",
+    "isolated": "tool env: pyvenv.cfg does not set include-system-site-packages = false, or bin/pyvenv.cfg exists",
+}
 INTERPRETERS = (".venv/bin/python", "venv/bin/python")
 MARKER_FILES = ("pytest.ini", "conftest.py")
 SETTINGS_FILES = ("pyproject.toml", "setup.cfg", "tox.ini")
 PARSE_CODE = "import ast, sys; ast.parse(open(sys.argv[1], \"rb\").read())"
+# Where a module would load from, found by the import system without running any of its code: the file of a
+# module or package, else every folder of a namespace package; nothing when it is not found.
+LOCATE_CODE = (
+    "import importlib.util, sys; s = importlib.util.find_spec(sys.argv[1]); "
+    "print(*([s.origin] if s and s.origin else list(s.submodule_search_locations or []) if s else []), sep=\"\\n\")"
+)
 # Union of the skip folders of crapper and dryer at their pins: a file under one of them is never scanned.
 SKIP_DIRS = frozenset(
     {
@@ -63,10 +79,23 @@ def _when(failed, message):
     return [message] if failed else []
 
 
+def _module_reasons(name, tool):
+    """A module found outside its clone src is named with where it resolves; its import was never run.
+
+    Why: a .pth file in the tool environment can point a tool name at any folder, and the import would then
+    prove a module that is not the pinned clone. A missing placed fact counts as failed.
+    """
+    location = tool.get("location")
+    if not tool.get("placed") and location is not None:
+        return [f"{name}: module resolves to {location}, outside {name}/src of the tool folder"]
+    proven = tool.get("placed") and tool.get("imports")
+    return _when(not proven, f"{name}: module does not import with the tool interpreter")
+
+
 def _tool_reasons(name, tool):
     """Reasons for one tool; a fact that is missing counts as failed."""
     return [
-        *_when(not tool.get("imports"), f"{name}: module does not import with the tool interpreter"),
+        *_module_reasons(name, tool),
         *_when(tool.get("head") != PINS[name], f"{name}: clone head is not the pinned commit {PINS[name]}"),
         *_when(tool.get("dirty", True), f"{name}: clone is dirty or its state cannot be read"),
     ]
@@ -74,6 +103,11 @@ def _tool_reasons(name, tool):
 
 def _tools_reasons(tools):
     return [reason for name in TOOL_NAMES for reason in _tool_reasons(name, tools.get(name, {}))]
+
+
+def _env_reasons(env):
+    """Every tool environment fact must hold; a missing one counts as failed."""
+    return [reason for key, reason in ENV_REASONS.items() if not env.get(key)]
 
 
 def _grammar_reasons(grammar):
@@ -119,6 +153,7 @@ def check(facts):
     if not facts["tests_allowed"]:
         return [POLICY_REASON]
     return [
+        *_env_reasons(facts.get("tool_env", {})),
         *_tools_reasons(facts["tools"]),
         *_grammar_reasons(facts["grammar"]),
         *_project_reasons(facts),
@@ -193,6 +228,25 @@ def module_imports(interpreter, name):
         return False
     # -I ignores Python settings, not inherited credentials: only PATH is passed.
     return _succeeded(_run([interpreter, "-B", "-I", "-c", f"import {name}"], {"PATH": os.defpath}))
+
+
+def module_locations(interpreter, name):
+    """Where the interpreter would load the module from, found with -B -I and no code of the module run.
+
+    None when the module is not found or the launch input is refused; a .pth file of the environment counts.
+    """
+    if not name.isidentifier() or not os.path.isfile(interpreter):
+        return None
+    result = _run([interpreter, "-B", "-I", "-c", LOCATE_CODE, name], {"PATH": os.defpath})
+    # A module that is not found prints one empty line: no location.
+    locations = list(filter(None, result.stdout.splitlines())) if _succeeded(result) else []
+    return locations or None
+
+
+def inside_folder(location, folder):
+    """True for an absolute location inside the folder, symlinks resolved on both sides; a relative one is not."""
+    path = Path(location)
+    return path.is_absolute() and path.resolve().is_relative_to(Path(folder).resolve())
 
 
 def folder_hashes(folder):
@@ -275,11 +329,19 @@ def source_facts(root, path, interpreter):
     return facts
 
 
-def tool_facts(tools_root, name):
-    """The import runs with the interpreter of the tool environment inside the tool root."""
+def tool_facts(tools_root, name, launch=True):
+    """The module is located first; the import runs only for a module inside the clone src (no code runs elsewhere).
+
+    With launch false the tool environment failed its file checks, so its interpreter is never started.
+    """
     folder = tools_root / name
+    python = str(tools_root / TOOL_PYTHON)
+    locations = module_locations(python, name) if launch else None
+    placed = locations is not None and all(inside_folder(location, folder / "src") for location in locations)
     return {
-        "imports": module_imports(str(tools_root / TOOL_PYTHON), name),
+        "location": None if locations is None else ", ".join(locations),
+        "placed": placed,
+        "imports": placed and module_imports(python, name),
         "head": clone_head(folder),
         "dirty": clone_dirty(folder),
     }
@@ -292,18 +354,88 @@ def grammar_facts(tools_root):
     }
 
 
-def _tools_facts(tools_root):
-    return {name: tool_facts(tools_root, name) for name in TOOL_NAMES}
+def _text(file):
+    """The UTF-8 text of a file; empty when it cannot be read."""
+    try:
+        return file.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return ""
+
+
+def _site_listing(tools_root):
+    """The one site-packages folder of the tool environment and its entry names; (None, None) otherwise."""
+    found = [folder for folder in tools_root.glob(SITE_GLOB) if folder.is_dir()]
+    if len(found) != 1:
+        return None, None
+    try:
+        return found[0], os.listdir(found[0])
+    except OSError:
+        return None, None
+
+
+def _pth_path(line):
+    """A .pth line as a resolved path; a relative line is never one of the tool folders."""
+    path = Path(line)
+    return path.resolve() if path.is_absolute() else None
+
+
+def _pth_holds(site, names, tools_root):
+    """Exactly one .pth, the setup_tools one, whose lines are the three tool src folders in order, resolved.
+
+    Why: site runs an import line of any .pth at interpreter start, before find_spec or any import is asked.
+    """
+    if [name for name in names if name.lower().endswith(".pth")] != [PTH_NAME]:
+        return False
+    expected = [(tools_root / name / "src").resolve() for name in TOOL_NAMES]
+    return [_pth_path(line) for line in _text(site / PTH_NAME).splitlines()] == expected
+
+
+def _no_customize(names):
+    """No sitecustomize or usercustomize module or package: site imports either at interpreter start."""
+    return not any(name.split(".")[0].lower() in CUSTOMIZE_MODULES for name in names)
+
+
+def _isolated(env):
+    """pyvenv.cfg sets include-system-site-packages = false, read the way site reads it (the last value wins).
+
+    A bin/pyvenv.cfg would be read by the interpreter first, so its presence fails the fact.
+    """
+    if (env / "bin" / "pyvenv.cfg").exists():
+        return False
+    pairs = (line.partition("=") for line in _text(env / "pyvenv.cfg").splitlines())
+    values = [value.strip().lower() for key, _, value in pairs if key.strip().lower() == "include-system-site-packages"]
+    return values[-1:] == ["false"]
+
+
+def tool_env_facts(tools_root):
+    """Facts of the tool environment from plain file reads; the tool interpreter is not launched for them."""
+    site, names = _site_listing(tools_root)
+    return {
+        "pth": site is not None and _pth_holds(site, names, tools_root),
+        "no_customize": site is not None and _no_customize(names),
+        "isolated": _isolated(tools_root / TOOL_ENV),
+    }
+
+
+def _tools_facts(tools_root, env):
+    """The tool interpreter is launched only when every tool environment fact holds."""
+    launch = not _env_reasons(env)
+    return {name: tool_facts(tools_root, name, launch) for name in TOOL_NAMES}
 
 
 def tool_env_reasons(tools_root):
-    """Why the tool folder is not the proven one: every tool, then the grammar cache; empty when it is.
+    """Why the tool folder is not the proven one: the environment, every tool, then the grammar cache.
 
     Why: the setup script and the mod report the same verdict the adapter would reach, from the same
     checks, so a folder they accept is never one the adapter later refuses.
     """
     tools_root = Path(tools_root).resolve()
-    return [*_tools_reasons(_tools_facts(tools_root)), *_grammar_reasons(grammar_facts(tools_root))]
+    env = tool_env_facts(tools_root)
+    return [
+        *_env_reasons(env),
+        *_tools_reasons(_tools_facts(tools_root, env)),
+        *_grammar_reasons(grammar_facts(tools_root)),
+    ]
 
 
 def _import_facts(interpreter):
@@ -319,9 +451,11 @@ def collect(root, changed, tools_root, tests_allowed):
     if not tests_allowed:
         return {"tests_allowed": False}
     interpreter = project_interpreter(root)
+    env = tool_env_facts(tools_root)
     return {
         "tests_allowed": True,
-        "tools": _tools_facts(tools_root),
+        "tool_env": env,
+        "tools": _tools_facts(tools_root, env),
         "grammar": grammar_facts(tools_root),
         "interpreter": interpreter,
         "pytest_project": pytest_project(root),
