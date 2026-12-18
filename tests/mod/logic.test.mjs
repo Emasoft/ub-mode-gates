@@ -316,3 +316,13 @@ test('the hooks module imports only its own logic file (a hooks module may not i
     for (const s of specifiers) assert.ok(s.startsWith('./'), `${file} imports ${s}`)
   }
 })
+
+test('a red Gate 2 lists its similar pairs, and a failed hook names its error kind or "error"', () => {
+  const g2 = { status: 'FAIL', reasons: ['a.py: similar'], details: { files: { 'a.py': { pairs: [{}, {}] }, 'b.py': { pairs: [] } } } }
+  const lines = L.interpretAdapter({ exitCode: 1, stdout: report('FAIL', { g2 }), stderr: '' }).lines
+  assert.ok(lines.includes('  a.py: 2 similar pair(s)'), lines.join('\n'))
+  assert.ok(!lines.some((l) => l.includes('b.py')))
+  assert.match(L.failedHookMessage({ kind: 'timeout' }), /failed \(timeout\)/)
+  assert.match(L.guardFailedMessage(null), /failed \(error\)/)
+  assert.match(L.guardFailedMessage({ kind: 7 }), /failed \(error\)/)
+})
