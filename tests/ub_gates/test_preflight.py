@@ -23,7 +23,7 @@ GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM"
 
 def _tools(**overrides):
     tools = {
-        name: {"imports": True, "head": preflight.PINS[name], "dirty": False} for name in NAMES
+        name: {"placed": True, "imports": True, "head": preflight.PINS[name], "dirty": False} for name in NAMES
     }
     for name, fact in overrides.items():
         tools[name] = fact
@@ -143,7 +143,7 @@ def test_check_tool_that_does_not_import(name):
 @pytest.mark.parametrize("name", NAMES)
 @pytest.mark.parametrize("head", ["0" * 40, None])
 def test_check_tool_head_is_not_the_pin(name, head):
-    fact = {"imports": True, "head": head, "dirty": False}
+    fact = {"placed": True, "imports": True, "head": head, "dirty": False}
     assert preflight.check(_facts(tools=_tools(**{name: fact}))) == [
         f"{name}: clone head is not the pinned commit {preflight.PINS[name]}"
     ]
@@ -151,7 +151,7 @@ def test_check_tool_head_is_not_the_pin(name, head):
 
 @pytest.mark.parametrize("name", NAMES)
 def test_check_tool_clone_that_is_dirty(name):
-    fact = {"imports": True, "head": preflight.PINS[name], "dirty": True}
+    fact = {"placed": True, "imports": True, "head": preflight.PINS[name], "dirty": True}
     assert preflight.check(_facts(tools=_tools(**{name: fact}))) == [
         f"{name}: clone is dirty or its state cannot be read"
     ]
@@ -169,8 +169,22 @@ def test_check_tool_with_every_fact_missing_fails_all_three():
 
 
 def test_check_tool_without_a_dirty_fact_counts_as_dirty():
-    tools = _tools(crapper={"imports": True, "head": preflight.PINS["crapper"]})
+    tools = _tools(crapper={"placed": True, "imports": True, "head": preflight.PINS["crapper"]})
     assert preflight.check(_facts(tools=tools)) == ["crapper: clone is dirty or its state cannot be read"]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_check_tool_module_outside_its_src_names_where_it_resolves(name):
+    fact = {"location": "/alt/x/__init__.py", "placed": False, "imports": False, "head": preflight.PINS[name]}
+    fact["dirty"] = False
+    assert preflight.check(_facts(tools=_tools(**{name: fact}))) == [
+        f"{name}: module resolves to /alt/x/__init__.py, outside {name}/src of the tool folder"
+    ]
+
+
+def test_check_tool_without_a_placed_fact_does_not_import():
+    tools = _tools(dryer={"imports": True, "head": preflight.PINS["dryer"], "dirty": False})
+    assert preflight.check(_facts(tools=tools)) == ["dryer: module does not import with the tool interpreter"]
 
 
 def test_check_reasons_follow_the_tool_order():
@@ -471,19 +485,27 @@ def test_real_module_imports_is_false_for_a_folder_in_the_working_folder(tmp_pat
 def test_tool_facts_uses_the_tool_interpreter_and_the_clone_folder(tmp_path, monkeypatch):
     _forbid_spawn(monkeypatch)
     calls = []
+    origin = str(tmp_path / "dryer" / "src" / "dryer" / "__init__.py")
+    monkeypatch.setattr(preflight, "module_locations", lambda interpreter, name: calls.append(("locate", name)) or [origin])
     monkeypatch.setattr(preflight, "module_imports", lambda interpreter, name: calls.append((interpreter, name)) or True)
     monkeypatch.setattr(preflight, "clone_head", lambda folder: "head:" + folder.name)
     monkeypatch.setattr(preflight, "clone_dirty", lambda folder: folder.parent == tmp_path)
-    assert preflight.tool_facts(tmp_path, "dryer") == {"imports": True, "head": "head:dryer", "dirty": True}
-    assert calls == [(str(tmp_path / "envs" / "ub" / "bin" / "python"), "dryer")]
+    assert preflight.tool_facts(tmp_path, "dryer") == {
+        "location": origin, "placed": True, "imports": True, "head": "head:dryer", "dirty": True,
+    }
+    assert calls == [("locate", "dryer"), (str(tmp_path / "envs" / "ub" / "bin" / "python"), "dryer")]
 
 
 def test_tool_facts_passes_on_an_import_that_fails(tmp_path, monkeypatch):
     _forbid_spawn(monkeypatch)
+    origin = str(tmp_path / "mutator" / "src" / "mutator.py")
+    monkeypatch.setattr(preflight, "module_locations", lambda interpreter, name: [origin])
     monkeypatch.setattr(preflight, "module_imports", lambda interpreter, name: False)
     monkeypatch.setattr(preflight, "clone_head", lambda folder: None)
     monkeypatch.setattr(preflight, "clone_dirty", lambda folder: False)
-    assert preflight.tool_facts(tmp_path, "mutator") == {"imports": False, "head": None, "dirty": False}
+    assert preflight.tool_facts(tmp_path, "mutator") == {
+        "location": origin, "placed": True, "imports": False, "head": None, "dirty": False,
+    }
 
 
 # ---- grammar
