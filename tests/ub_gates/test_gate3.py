@@ -231,6 +231,7 @@ def test_freshness_uses_inclusive_utc_seconds(stamp, status):
 @pytest.mark.parametrize("window,status,reason", [
     ((WINDOW[0], "2026-12-04T10:20:30.900Z"), verdict.PASS, ""),
     ((WINDOW[0], "2026-12-04T10:20:30.800Z"), verdict.PASS, ""),
+    ((STAMP, STAMP), verdict.PASS, ""),
     ((WINDOW[0], "2026-12-04T10:20:30.100Z"), verdict.INCOMPLETE, "inverted sweep window"),
     (("2026-12-04T10:20:30.800", WINDOW[1]), verdict.INCOMPLETE, "naive timestamp"),
 ])
