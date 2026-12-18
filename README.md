@@ -464,13 +464,16 @@ The automatic check is **off until you turn it on**, in every project.
 ### What the automatic check guarantees, and what it does not
 
 It holds an agent that skips the gates. It is **not tamper-proof**: it does not
-cover a session without the plugin, you pressing Esc, a commit made from another
-terminal, a shell form its guard does not parse, or code that deliberately
-writes where you can write (cards `TRDD-UN00T1V6` and `TRDD-PCZ12Q5J`). A
-missing tool folder, a missing runner or a failed run is reported as such and is
-never counted as a pass. With no usable receipt, the check also gates every
-file changed in commits that no remote-tracking branch has; in a repository
-with no remote-tracking branch, commits made while it was off are not checked.
+cover a session without the plugin, you pressing Esc, a commit or push made from
+another terminal or through a tool other than Bash, a shell form its guard does
+not parse, or code that deliberately writes where you can write (cards
+`TRDD-UN00T1V6` and `TRDD-PCZ12Q5J`). A red stop is let through, marked
+unverified and with no receipt, after 3 blocks on an unchanged tree; commit and
+push stay refused, and a task completion is never let through. A missing tool
+folder, a missing runner or a failed run is reported as such and is never counted
+as a pass. With no usable receipt, the check also gates every file changed in
+commits that no remote-tracking branch has; in a repository with no
+remote-tracking branch, commits made while it was off are not checked.
 
 ## The runner
 

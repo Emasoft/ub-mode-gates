@@ -100,6 +100,10 @@ but the next stop gates every file changed since the last receipt. A push
 chained into that same command (edit, commit and push) goes out before any
 stop, so it is not covered.
 
+A red stop is not held forever: after 3 blocks on an unchanged tree, a stop or
+subagent stop is let through, marked unverified. No receipt is written, so
+`git commit` and `git push` stay refused. A task completion is never let through.
+
 The receipt covers what changed while the mode was ON, plus, when there is no
 usable receipt (the first stop after you turn it on, or a receipt the mod
 refuses), every file changed in commits that no remote-tracking branch has. In
