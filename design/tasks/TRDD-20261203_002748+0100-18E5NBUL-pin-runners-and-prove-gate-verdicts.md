@@ -4,7 +4,7 @@ title: Pin runners and prove gate verdicts
 column: dev
 status: tasked
 created: 2026-12-03T00:27:48+0100
-updated: 2026-12-18T12:02:23+0100
+updated: 2026-12-18T13:37:14+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -78,6 +78,7 @@ Fixtures: raw CRAP rounding to 10, failed coverage with low score, stale/forged 
 2026-12-18 rerun at 0ee3947: manifest exit 0 on all steps, no survivors. gate3 had two survivors, both at the END of the sweep window in _fresh (stamp microsecond, upper-bound comparison), exposed because 0ee3947 stopped truncating that end. Test added in 715d224 and run against both mutants. CORRECTION to the 715d224 message: the lower-bound mutant did not survive; older cases already failed on it. gate3 needs one more sweep.
 2026-12-18 adapter rerun at c91acad: all steps exit 0, 180 mutants killed, 0 survived, 0 uncovered. Timeout kills not excluded (longest run 46 s, baseline tests 4 s, factor 10), so some kills may be timeouts. The two gate3 survivors were KILLED in the 09:58 sweep and became survivors because of the 0ee3947 rewrite of the window end.
 2026-12-18 all 13 ub_gates modules have crapper under 10, no dryer candidate, and a mutant sweep with 0 survivors and 0 uncovered (gate3 rerun at ed749f9, lcov classify verdict toolside gate2 at 184ed57, adapter at c91acad, manifest at 0ee3947, gate1 setup_tools edn preflight workcopy from the 09:56 sweep). Timeout kills excluded only for edn lcov classify verdict toolside. hooks/*.mjs not gated yet.
+2026-12-18 ubs on scripts/ub_gates/workcopy.py at HEAD: exit 0, 0 critical, no ubs:ignore mark in the file. The 2026-12-10 question to the owner about two critical findings in that file is closed: they no longer occur.
 
 ## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-12-10
 
