@@ -1,10 +1,10 @@
 ---
 trdd-id: UN00T1V6
 title: Prove isolated transaction and evidence ownership
-column: todo
-status: tasked
+column: complete
+status: archived
 created: 2026-12-03T00:26:33+0100
-updated: 2026-12-13T01:56:43+0100
+updated: 2026-12-18T09:05:14+0100
 current-owner: user
 created-by: user
 task-type: security
@@ -35,6 +35,8 @@ Direct edits, shell/background descendants, native agents/tools, absent or disab
 
 - 2026-12-03T00:26:33+0100 — MANDATE issued by user (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
 - 2026-12-13 AGENT DECISION under the owner order recorded on TRDD-HAQ8AU6A ('you must decide and solve all issues by yourself'): scope is LAZY for this release. Facts: T8 (a hook can stop LAZY, not HOSTILE) and T7 (the receipt prototype protects only by a separate user id); a HOSTILE build needs a container, VM or second OS user, which a plugin cannot install reproducibly on any machine. The HOSTILE half is split to TRDD-PCZ12Q5J (backburner). Exit gate of this card is narrowed to: derived changed set, tree-bound receipt, automatic trigger, commit/push check, forged and stale receipt rejected, boundary documented as not tamper-proof. The owner can veto and restore HOSTILE.
+2026-12-18 exit gate as narrowed on 2026-12-13, met: derived changed set and tree-bound receipt (hooks/ub-mode.mjs), automatic trigger (two live probes), commit and push check (push refusal shown live, commit refusal by kit test), forged and stale receipt rejected (kit tests of those names), boundary documented as not tamper-proof (skills/ub-mode/SKILL.md, What it does not cover). Kit 26 of 26 at b9a3e14; later commits changed tests and one skill paragraph only. Not covered and documented there: another terminal, tools other than Bash, a script file or subprocess, a push chained with its own edit and commit.
+- 2026-12-18T09:05:14+0100 — COMPLETE by main-agent@ub-mode-gates. archived as complete (from column todo).
 
 ## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-12-10
 
@@ -61,3 +63,12 @@ Direct edits, shell/background descendants, native agents/tools, absent or disab
 - SCOPE (agent reading): HOSTILE, because the Goal, Requirements and Exit gate of this card ask for it. STATE still lists as open whether a separate broker process and OS-level isolation are needed. The owner may narrow the scope to LAZY.
 - LAZY build: derived changed set, automatic trigger, tree-bound receipt, hook check, documented as not tamper-proof; this narrows the Goal and Exit gate of this card.
 - HOSTILE build: evidence and receipts owned by a separate OS identity (container, VM or second user), plus an independent test observer.
+
+## Acceptance checklist
+
+- [x] The changed set is derived from git, not picked by the caller
+- [x] The receipt is bound to the tree
+- [x] The gates run automatically at a stop (two live probes)
+- [x] git commit and git push are checked against the receipt (push live, commit by kit test)
+- [x] Forged and stale receipts are rejected (kit tests)
+- [x] The boundary is documented as not tamper-proof
