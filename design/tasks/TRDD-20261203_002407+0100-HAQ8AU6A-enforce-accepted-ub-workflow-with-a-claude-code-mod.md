@@ -4,7 +4,7 @@ title: Enforce accepted UB workflow with a Claude Code mod
 column: todo
 status: tasked
 created: 2026-12-03T00:24:07+0100
-updated: 2026-12-18T12:34:05+0100
+updated: 2026-12-18T12:50:57+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -46,6 +46,7 @@ Fresh client session with no slash commands: edit source and add focused test; r
 - 2026-12-18 BUILT and committed 5483bc1 (kit 25/25, node 28/28). Fixed before commit: commits made while the mode was OFF could be pushed after enable; with no usable receipt the check now also gates files in commits no remote-tracking branch has. LIVE PROBE (fresh terminal session, haiku, plugin from HEAD): enable ON with proven tools; a stop with a surviving mutant was BLOCKED (verdict FAIL, gate 3); after assertions were added the stop passed and wrote a receipt; status showed it current; disable then status showed OFF. NOT shown live yet: commit/push refusal (second probe running), disable releasing a held stop, Desktop and IDE.
 2026-12-18 live probe 2 (haiku): git push refused with no receipt. The stop gated a commit made before enable on a clean tree, FAIL on a surviving mutant, then PASS after assertions were added. disable worked. It also showed a gap, fixed in b9a3e14: the receipt covers the work tree but a push sends commits, so a push is now refused while Python files differ from HEAD (shown by the test kit only, 26 of 26, not live).
 2026-12-18 mod gates at d710c38: Gate 1 red for missing coverage (ub-mode.mjs 0% under node, up to CRAP 72; ub-mode-logic.mjs statusText 16.0 and gitCallOf 10.9), complexity 8 or lower everywhere. Gate 2 clean on .mts copies. Gate 3 not tried. Old and new git guard parser agree on 300000 token strings, of which 2346 had a guarded call; old and new ub-mode.mjs were not compared that way.
+2026-12-18 open: d710c38 hooks not yet read by the main agent (delegated old-vs-new review only). Read guard, catch and lock functions old vs new before any push or further hook commit. a22fc9e origin unknown: no commit call found for 12:21:04 in the 5 session transcripts searched.
 
 ## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-12-03
 
