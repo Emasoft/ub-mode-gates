@@ -145,27 +145,21 @@ tested.
 > **Setup note:** mutator needs crapper checked out next to it
 > (`../crapper`), because function names and namespaces come from crapper.
 
-### Supporting tool — uml-viewer (optional, not a gate)
+### Supporting tool — uml-viewer (not part of this plugin)
 
-[uml-viewer](https://github.com/unclebob/uml-viewer) draws the project as a
-live UML diagram, colored by the CRAP and mutation snapshots in `.metrics/`.
-It is a visualization aid for the "Make it Right" step, not a gate: nothing
-in the gate rule depends on it. It needs the Clojure CLI and Java 21+.
-The plugin does not integrate it: the upstream repo carries no license at the
-pinned commit, so its source is not redistributed here (card `TRDD-S6T5ALD6`).
+[uml-viewer](https://github.com/unclebob/uml-viewer) draws a project as a UML
+diagram, colored by the CRAP and mutation snapshots in `.metrics/`. It is a
+visualization aid, not a gate: nothing in the gate rule depends on it.
 
-```bash
-# from any project you want to view (no local uml-viewer checkout needed)
-curl -fsSL https://raw.githubusercontent.com/unclebob/uml-viewer/master/scripts/get-uml-viewer -o get-uml-viewer
-chmod +x get-uml-viewer
-./get-uml-viewer   # fetch, write ./uml, start the viewer
-./uml              # later fresh starts
-```
+This plugin does not integrate it, and you should not expect it to: the repo
+carries no license at the commit checked here, and its normal launch opens a
+Grok companion session in a terminal (card `TRDD-S6T5ALD6`). A viewer-only
+launcher was tried on 2026-12-18 and showed a blank window, so none is shipped.
 
 ## Install the gate tools
 
 Prerequisites: **Python 3** (the tools create their own `.venv` on first run)
-and **git**. For uml-viewer only: Clojure CLI + Java 21+.
+and **git**.
 
 As a Claude Code plugin you do not clone anything by hand: the `ub-setup` skill
 builds a pinned copy of the three tools (see
@@ -179,10 +173,7 @@ git clone https://github.com/unclebob/crapper
 git clone https://github.com/unclebob/dryer
 git clone https://github.com/unclebob/mutator
 
-# 2. Optional: the viewer.
-git clone https://github.com/unclebob/uml-viewer
-
-# 3. Put them on PATH (adjust the directory to where you cloned them).
+# 2. Put them on PATH (adjust the directory to where you cloned them).
 export PATH="$HOME/tools/crapper:$HOME/tools/dryer:$HOME/tools/mutator:$PATH"
 ```
 
@@ -457,7 +448,7 @@ and Python by hand.
 | The tool setup | fetches the three tools at their pinned commits, a hash-pinned Python environment and the prebuilt grammar into the plugin data folder | `ub-setup` (user-invoked only) | `/ub-mode-gates:ub-setup` | never run it, or delete `${CLAUDE_PLUGIN_DATA}/tools` |
 | The runner | runs the gates in a throwaway copy of the project and prints one JSON verdict | described in `ub-gates` | run on request, or by the automatic check | it runs only when called |
 | The automatic check | when a turn, a subagent or a task ends, runs the runner unless a receipt already covers the exact tree, and blocks that end on a red, missing or stale result (a stop is let through unverified after 3 blocks on an unchanged tree); also refuses `git commit` and `git push` with no current receipt, and a push while Python files differ from HEAD | `ub-mode-help` | `/ub-mode enable` (you type it; the model cannot) | `/ub-mode disable` pauses it without removing anything; `/ub-mode status` shows the state |
-| The UML viewer | not integrated: the candidate has no license at the pinned commit and its Clojure CLI is not installed here (card `TRDD-S6T5ALD6`) | none | none | none |
+| The UML viewer | not shipped: no license at the pinned commit, and a viewer-only launcher tried on 2026-12-18 showed a blank window (card `TRDD-S6T5ALD6`) | none | none | none |
 
 The automatic check is **off until you turn it on**, in every project.
 
