@@ -83,8 +83,11 @@ def _module_reasons(name, tool):
     """A module found outside its clone src is named with where it resolves; its import was never run.
 
     Why: a .pth file in the tool environment can point a tool name at any folder, and the import would then
-    prove a module that is not the pinned clone. A missing placed fact counts as failed.
+    prove a module that is not the pinned clone. A missing placed fact counts as failed. A module that was
+    never looked for (the environment failed its file checks) is reported as not checked, not as missing.
     """
+    if tool.get("launched") is False:
+        return [f"{name}: module not checked, the tool environment failed its file checks"]
     location = tool.get("location")
     if not tool.get("placed") and location is not None:
         return [f"{name}: module resolves to {location}, outside {name}/src of the tool folder"]
@@ -339,7 +342,9 @@ def tool_facts(tools_root, name, launch=True):
     locations = module_locations(python, name) if launch else None
     placed = locations is not None and all(inside_folder(location, folder / "src") for location in locations)
     return {
-        "location": None if locations is None else ", ".join(locations),
+        "launched": launch,
+        # The location is shown resolved: a symlink inside src that leaves it must show where it lands.
+        "location": None if locations is None else ", ".join(str(Path(location).resolve()) for location in locations),
         "placed": placed,
         "imports": placed and module_imports(python, name),
         "head": clone_head(folder),

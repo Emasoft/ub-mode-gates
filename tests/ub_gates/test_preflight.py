@@ -19,6 +19,7 @@ from scripts.ub_gates import preflight
 
 NAMES = ("crapper", "dryer", "mutator")
 GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+ENV_OK = {"pth": True, "no_customize": True, "isolated": True}
 
 
 def _tools(**overrides):
@@ -39,6 +40,7 @@ def _source(**changes):
 def _facts(**changes):
     facts = {
         "tests_allowed": True,
+        "tool_env": dict(ENV_OK),
         "tools": _tools(),
         "grammar": {"expected": {"a.bin": "h1", "b.bin": "h2"}, "actual": {"a.bin": "h1", "b.bin": "h2"}},
         "interpreter": "/p/.venv/bin/python",
@@ -294,12 +296,14 @@ def test_check_every_source_is_judged():
 def test_check_sections_are_in_one_fixed_order():
     pin = preflight.PINS["dryer"]
     bad = _facts(
-        tools=_tools(dryer={"imports": True, "head": None, "dirty": False}),
+        tool_env={**ENV_OK, "isolated": False},
+        tools=_tools(dryer={"placed": True, "imports": True, "head": None, "dirty": False}),
         grammar={"expected": {}, "actual": {}},
         pytest_project=False,
         sources=[_source(path="x.py", parses=False)],
     )
     assert preflight.check(bad) == [
+        preflight.ENV_REASONS["isolated"],
         f"dryer: clone head is not the pinned commit {pin}",
         "grammar: no expected hashes are recorded",
         "project: not a pytest project",
@@ -486,12 +490,13 @@ def test_tool_facts_uses_the_tool_interpreter_and_the_clone_folder(tmp_path, mon
     _forbid_spawn(monkeypatch)
     calls = []
     origin = str(tmp_path / "dryer" / "src" / "dryer" / "__init__.py")
-    monkeypatch.setattr(preflight, "module_locations", lambda interpreter, name: calls.append(("locate", name)) or [origin])
+    locate = lambda interpreter, name: calls.append(("locate", name)) or [origin]  # noqa: E731
+    monkeypatch.setattr(preflight, "module_locations", locate)
     monkeypatch.setattr(preflight, "module_imports", lambda interpreter, name: calls.append((interpreter, name)) or True)
     monkeypatch.setattr(preflight, "clone_head", lambda folder: "head:" + folder.name)
     monkeypatch.setattr(preflight, "clone_dirty", lambda folder: folder.parent == tmp_path)
     assert preflight.tool_facts(tmp_path, "dryer") == {
-        "location": origin, "placed": True, "imports": True, "head": "head:dryer", "dirty": True,
+        "launched": True, "location": origin, "placed": True, "imports": True, "head": "head:dryer", "dirty": True,
     }
     assert calls == [("locate", "dryer"), (str(tmp_path / "envs" / "ub" / "bin" / "python"), "dryer")]
 
@@ -504,7 +509,7 @@ def test_tool_facts_passes_on_an_import_that_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(preflight, "clone_head", lambda folder: None)
     monkeypatch.setattr(preflight, "clone_dirty", lambda folder: False)
     assert preflight.tool_facts(tmp_path, "mutator") == {
-        "location": origin, "placed": True, "imports": False, "head": None, "dirty": False,
+        "launched": True, "location": origin, "placed": True, "imports": False, "head": None, "dirty": False,
     }
 
 
@@ -824,6 +829,11 @@ def test_collect_builds_every_fact(tmp_path, monkeypatch):
         imports.append((interpreter, name))
         return name in ("crapper", "coverage")
 
+    def origin(name):
+        return str(tools_root / name / "src" / name / "__init__.py")
+
+    monkeypatch.setattr(preflight, "tool_env_facts", lambda folder: dict(ENV_OK) if folder == tools_root else {})
+    monkeypatch.setattr(preflight, "module_locations", lambda interpreter, name: [origin(name)])
     monkeypatch.setattr(preflight, "module_imports", fake_imports)
     monkeypatch.setattr(preflight, "clone_head", lambda folder: "head:" + folder.name)
     monkeypatch.setattr(preflight, "clone_dirty", lambda folder: folder.name == "dryer")
@@ -840,12 +850,14 @@ def test_collect_builds_every_fact(tmp_path, monkeypatch):
         (interpreter, "coverage"),
         (interpreter, "pytest"),
     ]
+    placed = {name: {"launched": True, "location": origin(name), "placed": True} for name in NAMES}
     assert facts == {
         "tests_allowed": True,
+        "tool_env": ENV_OK,
         "tools": {
-            "crapper": {"imports": True, "head": "head:crapper", "dirty": False},
-            "dryer": {"imports": False, "head": "head:dryer", "dirty": True},
-            "mutator": {"imports": False, "head": "head:mutator", "dirty": False},
+            "crapper": {**placed["crapper"], "imports": True, "head": "head:crapper", "dirty": False},
+            "dryer": {**placed["dryer"], "imports": False, "head": "head:dryer", "dirty": True},
+            "mutator": {**placed["mutator"], "imports": False, "head": "head:mutator", "dirty": False},
         },
         "grammar": {
             "expected": {"a.bin": "h1"},
@@ -900,23 +912,362 @@ def test_changed_files_reads_a_last_entry_with_no_closing_nul(monkeypatch):
 def test_tool_env_reasons_joins_the_tool_and_grammar_reasons_for_the_resolved_root(tmp_path, monkeypatch):
     seen = []
 
-    def tools(root):
-        seen.append(("tools", root))
-        return _tools(dryer={"imports": False, "head": preflight.PINS["dryer"], "dirty": False})
+    def env(root):
+        seen.append(("env", root))
+        return {**ENV_OK, "pth": False}
+
+    def tools(root, env_facts):
+        seen.append(("tools", root, env_facts))
+        return _tools(dryer={"placed": True, "imports": False, "head": preflight.PINS["dryer"], "dirty": False})
 
     def grammar(root):
         seen.append(("grammar", root))
         return {"expected": {"a": "x"}, "actual": {"a": "y"}}
 
+    monkeypatch.setattr(preflight, "tool_env_facts", env)
     monkeypatch.setattr(preflight, "_tools_facts", tools)
     monkeypatch.setattr(preflight, "grammar_facts", grammar)
     reasons = preflight.tool_env_reasons(str(tmp_path))
-    assert reasons == ["dryer: module does not import with the tool interpreter",
+    assert reasons == [preflight.ENV_REASONS["pth"],
+                       "dryer: module does not import with the tool interpreter",
                        preflight.GRAMMAR_MISMATCH.format("a")]
-    assert seen == [("tools", tmp_path.resolve()), ("grammar", tmp_path.resolve())]
+    root = tmp_path.resolve()
+    assert seen == [("env", root), ("tools", root, {**ENV_OK, "pth": False}), ("grammar", root)]
 
 
 def test_tool_env_reasons_is_empty_when_every_tool_and_the_grammar_hold(tmp_path, monkeypatch):
-    monkeypatch.setattr(preflight, "_tools_facts", lambda root: _tools())
+    monkeypatch.setattr(preflight, "tool_env_facts", lambda root: dict(ENV_OK))
+    monkeypatch.setattr(preflight, "_tools_facts", lambda root, env: _tools())
     monkeypatch.setattr(preflight, "grammar_facts", lambda root: {"expected": {"a": "x"}, "actual": {"a": "x"}})
     assert preflight.tool_env_reasons(tmp_path) == []
+
+# ---- tool module location: found before any import, never outside the clone src
+
+
+@pytest.mark.parametrize(
+    "result, expected",
+    [
+        (_done(0, "/t/crapper/src/crapper/__init__.py\n"), ["/t/crapper/src/crapper/__init__.py"]),
+        (_done(0, "/n/one\n/n/two\n"), ["/n/one", "/n/two"]),
+        (_done(0, "\n"), None),
+        (_done(1, "/t/x.py\n"), None),
+        (None, None),
+    ],
+)
+def test_module_locations_runs_an_isolated_interpreter(monkeypatch, result, expected):
+    calls = _fake_run(monkeypatch, result)
+    assert preflight.module_locations(sys.executable, "crapper") == expected
+    assert calls == [([sys.executable, "-B", "-I", "-c", preflight.LOCATE_CODE, "crapper"], {"PATH": os.defpath})]
+
+
+@pytest.mark.parametrize("interpreter, name", [("/no/such/python", "json"), (sys.executable, "json; evil()")])
+def test_module_locations_refuses_a_bad_interpreter_or_name(monkeypatch, interpreter, name):
+    _forbid_spawn(monkeypatch)
+    assert preflight.module_locations(interpreter, name) is None
+
+
+@pytest.mark.parametrize(
+    "name, expected",
+    [("pkg_zz", "pkg_zz/__init__.py"), ("ns_zz", "ns_zz"), ("mod_zz", "mod_zz.py"), ("absent_zz", None)],
+)
+def test_real_locate_code_runs_no_code_of_the_module(tmp_path, name, expected):
+    (tmp_path / "pkg_zz").mkdir()
+    (tmp_path / "pkg_zz" / "__init__.py").write_text("open(\"ran\", \"w\")\n")
+    (tmp_path / "ns_zz").mkdir()
+    (tmp_path / "mod_zz.py").write_text("open(\"ran\", \"w\")\n")
+    command = [sys.executable, "-B", "-c", preflight.LOCATE_CODE, name]
+    env = {"PATH": os.defpath}
+    out = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, check=True, timeout=60)
+    want = [str((tmp_path / expected).resolve())] if expected else [""]
+    assert out.stdout.splitlines() == want
+    assert not (tmp_path / "ran").exists()
+
+
+def _src(tmp_path):
+    src = tmp_path / "tools" / "crapper" / "src"
+    (src / "crapper").mkdir(parents=True)
+    (src / "crapper" / "__init__.py").write_text("")
+    return src
+
+
+def test_inside_folder_accepts_a_module_inside_the_src(tmp_path):
+    src = _src(tmp_path)
+    assert preflight.inside_folder(str(src / "crapper" / "__init__.py"), src) is True
+
+
+@pytest.mark.parametrize("location", ["src-evil/crapper/__init__.py", "src/../alt/crapper/__init__.py", "alt/crapper"])
+def test_inside_folder_refuses_a_sibling_prefix_or_an_escape(tmp_path, location):
+    src = _src(tmp_path)
+    assert preflight.inside_folder(str(src.parent / location), src) is False
+
+
+def test_inside_folder_refuses_a_relative_location_even_from_inside_the_src(tmp_path, monkeypatch):
+    src = _src(tmp_path)
+    monkeypatch.chdir(src)
+    assert preflight.inside_folder("crapper/__init__.py", src) is False
+
+
+def test_inside_folder_resolves_a_symlink_inside_the_src_that_leaves_it(tmp_path):
+    src = _src(tmp_path)
+    (tmp_path / "alt").mkdir()
+    (tmp_path / "alt" / "evil.py").write_text("")
+    (src / "evil.py").symlink_to(tmp_path / "alt" / "evil.py")
+    assert preflight.inside_folder(str(src / "evil.py"), src) is False
+
+
+def test_inside_folder_resolves_a_symlinked_src_on_both_sides(tmp_path):
+    real = _src(tmp_path)
+    link = tmp_path / "link-src"
+    link.symlink_to(real)
+    assert preflight.inside_folder(str(real / "crapper" / "__init__.py"), link) is True
+    assert preflight.inside_folder(str(link / "crapper" / "__init__.py"), real) is True
+
+
+def _tool_fakes(monkeypatch, locations):
+    imports = []
+    monkeypatch.setattr(preflight, "module_locations", lambda interpreter, name: locations)
+    monkeypatch.setattr(preflight, "module_imports", lambda interpreter, name: imports.append(name) or True)
+    monkeypatch.setattr(preflight, "clone_head", lambda folder: preflight.PINS[folder.name])
+    monkeypatch.setattr(preflight, "clone_dirty", lambda folder: False)
+    return imports
+
+
+def test_tool_facts_skips_the_import_of_a_module_outside_its_src(tmp_path, monkeypatch):
+    _forbid_spawn(monkeypatch)
+    imports = _tool_fakes(monkeypatch, [str(tmp_path / "crapper" / "src" / "x"), str(tmp_path / "alt" / "crapper")])
+    facts = preflight.tool_facts(tmp_path, "crapper")
+    assert imports == []
+    assert facts["placed"] is False and facts["imports"] is False
+    assert facts["location"] == f"{tmp_path / 'crapper' / 'src' / 'x'}, {tmp_path / 'alt' / 'crapper'}"
+
+
+def test_tool_facts_names_where_a_symlink_inside_the_src_lands(tmp_path, monkeypatch):
+    _forbid_spawn(monkeypatch)
+    alt = tmp_path / "alt" / "crapper"
+    alt.mkdir(parents=True)
+    (alt / "__init__.py").write_text("")
+    (tmp_path / "crapper" / "src").mkdir(parents=True)
+    (tmp_path / "crapper" / "src" / "crapper").symlink_to(alt)
+    imports = _tool_fakes(monkeypatch, [str(tmp_path / "crapper" / "src" / "crapper" / "__init__.py")])
+    facts = preflight.tool_facts(tmp_path, "crapper")
+    assert imports == []
+    assert facts["placed"] is False
+    assert facts["location"] == str((alt / "__init__.py").resolve())
+
+
+def test_tool_facts_of_a_module_not_found_keeps_the_import_reason(tmp_path, monkeypatch):
+    _forbid_spawn(monkeypatch)
+    imports = _tool_fakes(monkeypatch, None)
+    facts = preflight.tool_facts(tmp_path, "dryer")
+    assert imports == []
+    pin = preflight.PINS["dryer"]
+    assert facts == {"launched": True, "location": None, "placed": False, "imports": False, "head": pin, "dirty": False}
+    assert preflight._tool_reasons("dryer", facts) == ["dryer: module does not import with the tool interpreter"]
+
+
+def test_tool_facts_without_launch_starts_no_tool_interpreter(tmp_path, monkeypatch):
+    _forbid_spawn(monkeypatch)
+
+    def refuse(interpreter, name):
+        raise AssertionError("the tool interpreter may not start")
+
+    _tool_fakes(monkeypatch, None)
+    monkeypatch.setattr(preflight, "module_locations", refuse)
+    monkeypatch.setattr(preflight, "module_imports", refuse)
+    facts = preflight.tool_facts(tmp_path, "mutator", launch=False)
+    assert facts["launched"] is False and facts["location"] is None and facts["placed"] is False
+    assert facts["imports"] is False
+    assert preflight._tool_reasons("mutator", facts)[0] == (
+        "mutator: module not checked, the tool environment failed its file checks"
+    )
+
+
+def test_tool_env_reasons_names_a_redirected_module_and_skips_its_import(tmp_path, monkeypatch):
+    _forbid_spawn(monkeypatch)
+    alt = str(tmp_path / "alt" / "crapper" / "__init__.py")
+    imports = []
+
+    def locate(interpreter, name):
+        return [alt] if name == "crapper" else [str(tmp_path / name / "src" / name / "__init__.py")]
+
+    monkeypatch.setattr(preflight, "tool_env_facts", lambda root: dict(ENV_OK))
+    monkeypatch.setattr(preflight, "module_locations", locate)
+    monkeypatch.setattr(preflight, "module_imports", lambda interpreter, name: imports.append(name) or True)
+    monkeypatch.setattr(preflight, "clone_head", lambda folder: preflight.PINS[folder.name])
+    monkeypatch.setattr(preflight, "clone_dirty", lambda folder: False)
+    monkeypatch.setattr(preflight, "grammar_facts", lambda root: {"expected": {"a": "x"}, "actual": {"a": "x"}})
+    assert preflight.tool_env_reasons(tmp_path) == [
+        f"crapper: module resolves to {alt}, outside crapper/src of the tool folder"
+    ]
+    assert imports == ["dryer", "mutator"]
+
+
+# ---- tool environment: plain file reads before the tool interpreter is launched
+
+
+def _env(root, pth_root=None, cfg="include-system-site-packages = false\n"):
+    """A tool environment as setup_tools writes it; pth_root names the tool root written in the .pth."""
+    site = root / "envs" / "ub" / "lib" / "python3.13" / "site-packages"
+    site.mkdir(parents=True)
+    lines = [str((pth_root or root) / name / "src") for name in NAMES]
+    (site / "ub-tools.pth").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (root / "envs" / "ub" / "pyvenv.cfg").write_text(cfg, encoding="utf-8")
+    return site
+
+
+def test_env_reasons_name_every_fact_that_fails_or_is_missing():
+    assert preflight._env_reasons(ENV_OK) == []
+    assert preflight._env_reasons({}) == list(preflight.ENV_REASONS.values())
+    assert preflight._env_reasons({**ENV_OK, "no_customize": False}) == [preflight.ENV_REASONS["no_customize"]]
+
+
+@pytest.mark.parametrize("key", ["pth", "no_customize", "isolated"])
+def test_check_reports_each_tool_env_fact(key):
+    assert preflight.check(_facts(tool_env={**ENV_OK, key: False})) == [preflight.ENV_REASONS[key]]
+
+
+def test_check_without_a_tool_env_fact_fails_all_three():
+    facts = _facts()
+    del facts["tool_env"]
+    assert preflight.check(facts) == list(preflight.ENV_REASONS.values())
+
+
+def test_tool_env_facts_of_a_good_environment_hold(tmp_path):
+    _env(tmp_path)
+    assert preflight.tool_env_facts(tmp_path) == ENV_OK
+
+
+def test_tool_env_facts_accept_a_symlinked_tool_root_on_both_sides(tmp_path):
+    real = tmp_path / "real"
+    link = tmp_path / "link"
+    real.mkdir()
+    link.symlink_to(real)
+    _env(real, pth_root=link)
+    assert preflight.tool_env_facts(real) == ENV_OK
+    assert preflight.tool_env_facts(link) == ENV_OK
+
+
+def test_tool_env_facts_of_an_empty_folder_fail_all(tmp_path):
+    assert preflight.tool_env_facts(tmp_path) == {"pth": False, "no_customize": False, "isolated": False}
+
+
+def test_tool_env_facts_with_two_site_packages_folders_fail(tmp_path):
+    _env(tmp_path)
+    (tmp_path / "envs" / "ub" / "lib" / "python3.12" / "site-packages").mkdir(parents=True)
+    facts = preflight.tool_env_facts(tmp_path)
+    assert facts["pth"] is False and facts["no_customize"] is False
+
+
+@pytest.mark.parametrize("name", ["evil.pth", ".hidden.pth", "UB-EXTRA.PTH"])
+def test_tool_env_facts_with_another_pth_fail(tmp_path, name):
+    (_env(tmp_path) / name).write_text("import os\n")
+    assert preflight.tool_env_facts(tmp_path)["pth"] is False
+
+
+def test_tool_env_facts_without_the_pth_fail(tmp_path):
+    (_env(tmp_path) / "ub-tools.pth").unlink()
+    assert preflight.tool_env_facts(tmp_path)["pth"] is False
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda lines: lines + ["import os; os.system(\"x\")"],
+        lambda lines: ["/alt/crapper-src"] + lines[1:],
+        lambda lines: lines[::-1],
+        lambda lines: lines[:2],
+        lambda lines: ["crapper/src"] + lines[1:],
+        lambda lines: lines + [""],
+    ],
+    ids=["import-line", "redirected", "reordered", "missing-line", "relative", "blank-line"],
+)
+def test_tool_env_facts_with_pth_lines_other_than_the_three_src_folders_fail(tmp_path, monkeypatch, edit):
+    pth = _env(tmp_path) / "ub-tools.pth"
+    lines = pth.read_text(encoding="utf-8").splitlines()
+    pth.write_text("\n".join(edit(lines)) + "\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert preflight.tool_env_facts(tmp_path)["pth"] is False
+
+
+def test_tool_env_facts_with_an_unreadable_pth_fail(tmp_path):
+    site = _env(tmp_path)
+    (site / "ub-tools.pth").unlink()
+    (site / "ub-tools.pth").mkdir()
+    assert preflight.tool_env_facts(tmp_path)["pth"] is False
+
+
+@pytest.mark.parametrize(
+    "entry", ["sitecustomize.py", "usercustomize.py", "sitecustomize.cpython-313-darwin.so", "SiteCustomize.py"]
+)
+def test_tool_env_facts_with_a_customize_module_fail(tmp_path, entry):
+    (_env(tmp_path) / entry).write_text("")
+    assert preflight.tool_env_facts(tmp_path)["no_customize"] is False
+
+
+def test_tool_env_facts_with_a_customize_package_fail(tmp_path):
+    (_env(tmp_path) / "usercustomize").mkdir()
+    assert preflight.tool_env_facts(tmp_path)["no_customize"] is False
+
+
+@pytest.mark.parametrize(
+    "cfg, expected",
+    [
+        ("home = /x\ninclude-system-site-packages = false\n", True),
+        ("Include-System-Site-Packages =  FALSE \n", True),
+        ("include-system-site-packages = true\n", False),
+        ("home = /x\n", False),
+        ("include-system-site-packages = false\ninclude-system-site-packages = true\n", False),
+        ("include-system-site-packages = true\ninclude-system-site-packages = false\n", True),
+    ],
+)
+def test_tool_env_facts_read_pyvenv_cfg_the_way_site_does(tmp_path, cfg, expected):
+    _env(tmp_path, cfg=cfg)
+    assert preflight.tool_env_facts(tmp_path)["isolated"] is expected
+
+
+def test_tool_env_facts_without_pyvenv_cfg_fail(tmp_path):
+    _env(tmp_path)
+    (tmp_path / "envs" / "ub" / "pyvenv.cfg").unlink()
+    assert preflight.tool_env_facts(tmp_path)["isolated"] is False
+
+
+def test_tool_env_facts_with_a_bin_pyvenv_cfg_fail(tmp_path):
+    _env(tmp_path)
+    (tmp_path / "envs" / "ub" / "bin").mkdir()
+    (tmp_path / "envs" / "ub" / "bin" / "pyvenv.cfg").write_text("include-system-site-packages = false\n")
+    assert preflight.tool_env_facts(tmp_path)["isolated"] is False
+
+
+def test_collect_with_a_failing_tool_env_launches_no_tool_interpreter_and_check_reports_it(tmp_path, monkeypatch):
+    _forbid_spawn(monkeypatch)
+    tools_root = tmp_path / "tools"
+    (_env(tools_root) / "evil.pth").write_text("import os\n")
+
+    def refuse(interpreter, name):
+        if name in NAMES:
+            raise AssertionError("the tool interpreter may not start")
+        return False
+
+    monkeypatch.setattr(preflight, "module_locations", refuse)
+    monkeypatch.setattr(preflight, "module_imports", refuse)
+    monkeypatch.setattr(preflight, "clone_head", lambda folder: preflight.PINS[folder.name])
+    monkeypatch.setattr(preflight, "clone_dirty", lambda folder: False)
+    (tmp_path / "proj").mkdir()
+    reasons = preflight.check(preflight.collect(tmp_path / "proj", [], tools_root, True))
+    assert reasons[:4] == [
+        preflight.ENV_REASONS["pth"],
+        *(f"{name}: module not checked, the tool environment failed its file checks" for name in NAMES),
+    ]
+
+
+def test_tool_env_reasons_with_a_failing_tool_env_launches_no_tool_interpreter(tmp_path, monkeypatch):
+    _forbid_spawn(monkeypatch)
+    _env(tmp_path, cfg="include-system-site-packages = true\n")
+    (tmp_path / "grammar-home").mkdir()
+    monkeypatch.setattr(preflight, "clone_head", lambda folder: preflight.PINS[folder.name])
+    monkeypatch.setattr(preflight, "clone_dirty", lambda folder: False)
+    assert preflight.tool_env_reasons(tmp_path) == [
+        preflight.ENV_REASONS["isolated"],
+        *(f"{name}: module not checked, the tool environment failed its file checks" for name in NAMES),
+        preflight.GRAMMAR_EMPTY_REASON,
+    ]
