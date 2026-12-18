@@ -4,7 +4,7 @@ title: Verify and document distribution
 column: todo
 status: tasked
 created: 2026-12-03T00:29:35+0100
-updated: 2026-12-18T11:58:55+0100
+updated: 2026-12-18T13:47:33+0100
 current-owner: user
 created-by: user
 task-type: audit
@@ -39,3 +39,4 @@ Install reproduces outside the checkout; every prior proof linked; unsupported p
 - 2026-12-13 OWNER ORDER, verbatim: 'resume the pending tasks and complete them all. complete all TRDDs and audit all functionalities and skills. ensure the skills are covering all functionalities, and are able to enable and disable them.  fix all open issues on the github repo. then publish and install the new version of the plugin on Emasoft/ub-mode-gates repo.' Recorded by the agent. This is the separate authorization that TRDD-C5JBSYY1 requires for push, release and install; scope of that authorization: the Emasoft/ub-mode-gates repo and this user's Claude install; no push to the upstream origin.
 - 2026-12-13 PROGRESS: scripts/ub_gates/setup_tools.py (commit 32cd06e) builds the pinned tool folder from tools/lock (hash-pinned wheels, pinned tool commits, prebuilt grammar with recorded hashes); live run into an empty folder gave ok:true, all three heads at their pins, and the adapter preflight accepted it. skills/ub-setup added, skills/ub-gates rewritten around the runner. .claude-plugin/marketplace.json (self-referential, source ./) added for the Emasoft/ub-mode-gates install. Supported platform: macOS on Apple silicon only; other platforms are refused before any fetch. Still open here: the mod and its skill (TRDD-HAQ8AU6A), plugin validate, fresh load, canary, README distribution section, publish and install.
 2026-12-18 AGENT DECISION: before publishing, push from a new branch that omits commit c91acad (a worker report with harness notes, which belongs in reports_dev). feat/ub-mode-mod keeps its history unrewritten. A copy of the report is in reports_dev/sonnet-worker.
+2026-12-18 published: Emasoft/ub-mode-gates main at 19edc77, installed 0.2.0. Live run 1 of the installed files (loaded as a plugin folder, probe session, haiku): enable ON, git push refused without a receipt, stop held on a surviving mutant, then PASS and receipt. Its tool folder and fixture .venv came from the checkout; no push after the PASS; user-level enablement and the plugin data folder not exercised. Setup script of the installed copy built a tool folder from empty outside the checkout (ok true).
