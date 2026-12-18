@@ -43,20 +43,21 @@ def test_requested_missing_path_fails_closed_without_deletion_grant(tmp_path, mo
     assert found == set()
     assert missing == ["gone.py: requested path missing from inventory; deletions are not authenticated"]
 
-def test_verified_copy_loss_blocks_inputs_after_runner(tmp_path, monkeypatch):
+@pytest.mark.parametrize("change", [Path.unlink, lambda source: source.write_text("x = 2\n")],
+                         ids=["deleted", "rewritten"])
+def test_verified_copy_loss_blocks_inputs_after_runner(tmp_path, monkeypatch, change):
     folder = tmp_path / "copy"
     folder.mkdir()
     source = folder / "x.py"
     source.write_text("x = 1\n")
 
-    def lose_copy(*_args):
-        source.unlink()
+    def change_copy(*_args):
+        change(source)
         return 0, "", False
 
-    monkeypatch.setattr(adapter.workcopy, "run", lose_copy)
+    monkeypatch.setattr(adapter.workcopy, "run", change_copy)
     result = adapter._run(["runner"], folder, {}, 1, ["x.py"])
     assert result == ((0, "", False), "candidate input changed during subprocess", True)
-    assert not source.exists()
 
 
 def test_copy_loss_blocks_helper_before_launch(tmp_path, monkeypatch):
@@ -1251,9 +1252,13 @@ def test_crapper_launch_accepts_exit_zero_or_two_and_names_any_other_problem(
     assert started > 0 and result == (code, "out", timed_out)
 
 
-@pytest.mark.parametrize("name", ["", "-x.py", "/abs.py", "../up.py", "pkg/../up.py"])
+@pytest.mark.parametrize("name", ["", "-x.py", "ABSOLUTE", "../up.py", "pkg/../x.py"])
 def test_present_refuses_an_unsafe_name(tmp_path, name):
+    # The names that stay inside the folder point at real files, so only the name check can refuse them.
     (tmp_path / "x.py").write_text("x = 1\n")
+    (tmp_path / "-x.py").write_text("x = 1\n")
+    (tmp_path / "pkg").mkdir()
+    name = name.replace("ABSOLUTE", str(tmp_path.resolve() / "x.py"))
     assert adapter._present(tmp_path, ["x.py"]) is True
     assert adapter._present(tmp_path, ["x.py", name]) is False
 
@@ -1297,6 +1302,7 @@ def test_fresh_is_false_for_a_missing_file_and_true_only_after_the_start(tmp_pat
     stamp = target.stat().st_mtime
     assert adapter._fresh(tmp_path, "e.edn", stamp - 1) is True
     assert adapter._fresh(tmp_path, "e.edn", stamp + 1) is False
+    assert adapter._fresh(tmp_path, "e.edn", stamp) is False
 
 
 def test_coverage_facts_of_a_missing_report_are_four_empty_facts(tmp_path, monkeypatch):
@@ -1425,6 +1431,8 @@ def test_node_file_gives_a_relative_path_and_refuses_a_file_outside_or_a_directo
         adapter._node_file(base, str(other) + "::test_f")
     with pytest.raises(ValueError, match="outside the work copy"):
         adapter._node_file(base, "tests::test_f")
+    with pytest.raises(FileNotFoundError):
+        adapter._node_file(base, "tests/test_gone.py::test_f")
 
 
 def _sweep_stubs(monkeypatch, changed_answers, run_result=((0, "", False), None, None)):
@@ -1459,3 +1467,116 @@ def test_g3_sweep_is_incomplete_when_coverage_changed_during_the_sweep(tmp_path,
     gate = _sweep(tmp_path)
     assert gate["status"] == verdict.INCOMPLETE
     assert "verified coverage input changed during mutation sweep" in "\n".join(gate["reasons"])
+
+
+def test_normalize_needs_an_existing_root(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        adapter._normalize(tmp_path / "missing", ["a.py"])
+
+
+def test_inventory_matches_changed_paths_by_their_relative_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(workcopy, "entries", lambda _root: [("a.py", "file", 6)])
+    assert adapter._inventory(tmp_path, ["a.py"]) == ([], {"a.py"})
+
+
+@pytest.mark.parametrize("namespace", ["", 5, None])
+def test_mutation_files_refuses_a_record_without_a_text_namespace(namespace):
+    with pytest.raises(ValueError, match="has no namespace"):
+        adapter._mutation_files({"x.py": [{"namespace": namespace}]}, ["x.py"])
+
+
+@pytest.mark.parametrize("canonical, sealed", [(None, b"x"), (b"x", None)])
+def test_sealed_digest_calls_a_report_missing_on_either_side_absent(monkeypatch, canonical, sealed):
+    monkeypatch.setattr(adapter, "_coverage_bytes", lambda _folder: canonical)
+    monkeypatch.setattr(adapter, "_sealed_bytes", lambda *_args: sealed)
+    with pytest.raises(ValueError, match="sealed coverage report is absent"):
+        adapter._sealed_digest(None, "folder", "target/coverage/python/lcov.info")
+
+
+def test_preflight_lets_the_granted_run_touch_the_project(monkeypatch):
+    allowed = []
+    monkeypatch.setattr(adapter.preflight, "collect", lambda *args: allowed.append(args[3]) or {})
+    monkeypatch.setattr(adapter.preflight, "check", lambda _facts: [])
+    assert adapter._preflight("root", ["a.py"], "tools", {"project_python": True}) == {
+        "status": verdict.PASS, "reasons": []}
+    assert allowed == [True]
+
+
+@pytest.mark.parametrize("code, timed_out", [(1, False), (0, True)])
+def test_collect_and_helpers_refuse_a_failed_or_timed_out_launch(tmp_path, monkeypatch, code, timed_out):
+    monkeypatch.setattr(adapter, "_sealed_run", lambda *_args, **_kwargs: ((code, "out", timed_out), None, False))
+    assert adapter._collect(tmp_path, [], "python", {}, {"seconds": 1}, None) == (
+        None, f"pytest collection failed (exit {code}, timeout={timed_out}): out")
+    with pytest.raises(ValueError, match="walk helper failed"):
+        adapter._tool_result(tmp_path, "walk", [], tmp_path, {"seconds": 1}, None)
+
+
+@pytest.mark.parametrize("item, unsafe", [
+    (5, True), ("-x.py", True), ("/abs.py", True), ("a/../b.py", True), ("a/b.py", False),
+])
+def test_unsafe_walk_item_refuses_each_unsafe_kind_alone(item, unsafe):
+    assert adapter._unsafe_walk_item(item) is unsafe
+
+
+@pytest.mark.parametrize("command, files, parsed", [
+    ("functions", ["a.py"], {"a.py": []}),
+    ("walk", [], {"files": ["a.py"]}),
+    ("duplicates", ["a.py"], {"pairs": []}),
+])
+def test_check_parsed_accepts_each_helper_output_of_the_right_shape(command, files, parsed):
+    assert adapter._check_parsed(command, files, parsed) is None
+
+
+@pytest.mark.parametrize("command, files, parsed, error", [
+    ("functions", ["a.py"], {"b.py": []}, ValueError),
+    ("walk", [], {"files": "a.py"}, TypeError),
+    ("walk", [], {"files": [], "extra": 1}, TypeError),
+    ("walk", [], {"files": ["../a.py"]}, ValueError),
+])
+def test_check_parsed_refuses_each_helper_output_of_the_wrong_shape(command, files, parsed, error):
+    with pytest.raises(error):
+        adapter._check_parsed(command, files, parsed)
+
+
+@pytest.mark.parametrize("fresh, key, expected", [
+    (False, "x.py", False),
+    (True, "ABSOLUTE", True),
+    (True, "y.py", False),
+])
+def test_coverage_facts_need_a_fresh_report_naming_every_source(tmp_path, monkeypatch, fresh, key, expected):
+    (tmp_path / "x.py").write_text("x = 1\n")
+    name = key.replace("ABSOLUTE", str((tmp_path / "x.py").resolve()))
+    monkeypatch.setattr(adapter, "_sealed_bytes", lambda *_args: b"lcov")
+    monkeypatch.setattr(adapter.lcov, "parse", lambda _text: {name: {}})
+    monkeypatch.setattr(adapter, "_fresh", lambda *_args: fresh)
+    assert adapter._coverage_facts(tmp_path, ["x.py"], None, 0.0)[3] is expected
+
+
+def test_snapshots_read_declared_edn_and_refuse_a_linked_one(tmp_path):
+    seal = _passthrough_seal(tmp_path)
+    assert adapter._snapshots(tmp_path, seal) == ({}, True)
+    store = tmp_path / ".metrics/mutate/pkg"
+    store.mkdir(parents=True)
+    (store / "m.edn").write_text("{}\n")
+    assert adapter._snapshots(tmp_path, seal) == ({".metrics/mutate/pkg/m.edn": "{}\n"}, True)
+    (store / "link.edn").symlink_to(store / "m.edn")
+    with pytest.raises(OSError, match="unsafe mutation evidence path"):
+        adapter._snapshots(tmp_path, seal)
+
+
+@pytest.mark.parametrize("sources, statuses", [
+    ([], [verdict.NOT_APPLICABLE] * 3),
+    (["a.py"], [verdict.INCOMPLETE, verdict.PASS, verdict.PASS]),
+])
+def test_run_gates_runs_the_gates_only_when_a_change_has_sources(monkeypatch, sources, statuses):
+    buckets = {"none": ["README.md"], "sources": sources, "others": []}
+    monkeypatch.setattr(adapter, "_classify", lambda *_args: (buckets, sources))
+    monkeypatch.setattr(adapter, "_g2", lambda *_args: adapter._gate(verdict.PASS, "ran"))
+    monkeypatch.setattr(adapter, "_g3", lambda *_args: adapter._gate(verdict.PASS, "ran"))
+    gates = adapter._run_gates("folder", ["README.md", *sources], set(), "tools", {}, {}, verdict.PASS, None)
+    assert [gates[name]["status"] for name in ("g1", "g2", "g3")] == statuses
+
+
+def test_arguments_require_the_project_root():
+    with pytest.raises(SystemExit):
+        adapter._arguments([])

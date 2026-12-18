@@ -543,7 +543,8 @@ def _check_walk(parsed):
 
 
 def _check_parsed(command, files, parsed):
-    if command == "functions" and (not isinstance(parsed, dict) or set(parsed) != set(files)):
+    # _json_output already refused anything but one JSON object, so only the keys need checking.
+    if command == "functions" and set(parsed) != set(files):
         raise ValueError("functions helper output does not match requested files")
     if command == "walk":
         _check_walk(parsed)
@@ -688,7 +689,8 @@ def _qualify_mutation_kills(result):
     reason = "Mutator does not distinguish test failures from timeouts or failed launches"
     moved = False
     for detail in result.get("details", {}).get("files", {}).values():
-        if detail.get("killed", 0) > 0:
+        # gate3._file_details always writes "killed", so a default count would be dead code.
+        if detail["killed"] > 0:
             detail["unverified_kills"] = detail["killed"]
             detail["killed"] = 0
             detail["reasons"].append(reason)

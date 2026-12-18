@@ -111,7 +111,8 @@ def _window(window):
     start, end = map(_utc, window)
     if end < start:
         raise ValueError("inverted sweep window")
-    return start.replace(microsecond=0), end.replace(microsecond=0)
+    # stamp is whole-second, so stamp <= end equals stamp <= end truncated: end stays exact.
+    return start.replace(microsecond=0), end
 
 
 def _fresh(document, bounds):
@@ -277,7 +278,7 @@ def _skip_path(line):
     if line.startswith("Skipping test file "):
         return line.removeprefix("Skipping test file ")
     body = line.removeprefix("Skipping ")
-    return re.split(r": |; it is outside ", body, maxsplit=1)[0]
+    return re.split(r": |; it is outside ", body)[0]
 
 
 def _skip_targets(file, results):

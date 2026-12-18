@@ -159,9 +159,8 @@ def _allowed_name(name: str | os.PathLike[str]) -> str:
 
 
 def _add_ancestors(target: set[str], name: str) -> None:
-    parts = name.split("/")
-    for index in range(1, len(parts)):
-        target.add("/".join(parts[:index]))
+    # Every prefix that ends right before a "/" is an ancestor; no index bound to get wrong.
+    target.update(name[:index] for index, char in enumerate(name) if char == "/")
 
 
 def _require_sealed(observed: Mapping[str, _Entry], sealed: Mapping[str, _Entry]) -> None:
