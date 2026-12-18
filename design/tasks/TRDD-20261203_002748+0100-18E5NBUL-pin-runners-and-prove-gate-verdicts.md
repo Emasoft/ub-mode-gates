@@ -4,7 +4,7 @@ title: Pin runners and prove gate verdicts
 column: dev
 status: tasked
 created: 2026-12-03T00:27:48+0100
-updated: 2026-12-18T14:27:53+0100
+updated: 2026-12-18T14:46:48+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -82,6 +82,7 @@ Fixtures: raw CRAP rounding to 10, failed coverage with low score, stale/forged 
 2026-12-18 exit gate evidence (worker report, stubbed test = partial unless a real tool run is recorded): 10 of 12 items met. Green path: also met live through the installed mod 0.2.0 (probe session, FAIL then PASS; interpretAdapter passes only on adapter exit 0); the A-G1 fixture row itself is still not run. Forged evidence: AGENT DECISION, owner can overrule - receipt forgery is rejected (kit tests, TRDD-UN00T1V6), forged coverage or results by a hostile agent belong to TRDD-PCZ12Q5J. Warnings with empty output: AGENT DECISION, owner can overrule - the D3 silent syntax error stands in, since the pinned dryer emits no warning for Python. STILL OPEN: live adapter rows not run (A-TESTNAME, A-PTH, A-FRESH, A-STALE, A-M12, batch-1 rows but A-D2), live mutation sweep, fixture M13, one-overlay proof, setup proofs (repeat, interrupt, tampered files), load guard not built.
 2026-12-18 DEFECT (row A-PTH), in published 0.2.0: a tool folder whose ub-tools.pth points crapper at a modified copy outside the checked clone passes setup_tools --check (ok true) and the adapter returns PASS; the tool interpreter was confirmed to import the modified copy. Expected: INCOMPLETE with no tool invoked. Fix in preflight.tool_env_reasons in progress. Also from the live rows, not yet analysed: A-C6 and A-D4 exit 2 where FAIL was registered.
 2026-12-18 A-PTH scope: 0.2.0 shipped with this item unimplemented (deferred in pair 4). The fix being drafted covers only a module redirected outside its clone. Still open after it: a changed or added .pth or customize file that runs code while the modules resolve normally, and a tool environment that does not match its lock. All 21+ rows of the first run finished (ROWS-DONE 14:20:15) before preflight.py was edited. That a fake tool could pass the gates is an inference: the planted copy changed only a version string.
+2026-12-18 A-PTH design (proposal reviewed PASS): location check plus file-only checks before the tool interpreter is launched (one .pth ub-tools.pth with the three resolved clone src paths, no sitecustomize or usercustomize, include-system-site-packages false), on both the setup --check path and the adapter collect/check path. Live rows after the first 21 (exit codes only): M7-strong 0, M12 2, STALE-strong 0, STALE-weak 1, FRESH 1, all as registered. So far 23 of 26 rows match; A-PTH, A-C6, A-D4 do not.
 
 ## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-12-10
 
