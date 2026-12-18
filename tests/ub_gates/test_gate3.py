@@ -230,6 +230,7 @@ def test_freshness_uses_inclusive_utc_seconds(stamp, status):
 
 @pytest.mark.parametrize("window,status,reason", [
     ((WINDOW[0], "2026-12-04T10:20:30.900Z"), verdict.PASS, ""),
+    ((WINDOW[0], "2026-12-04T10:20:30.800Z"), verdict.PASS, ""),
     ((WINDOW[0], "2026-12-04T10:20:30.100Z"), verdict.INCOMPLETE, "inverted sweep window"),
     (("2026-12-04T10:20:30.800", WINDOW[1]), verdict.INCOMPLETE, "naive timestamp"),
 ])
@@ -297,3 +298,14 @@ def test_uncovered_is_fail_at_exit_zero_without_a_scan_mark():
     assert detail(result)["uncovered"] == 1
     has_reason(result, f"{FILE} [pkg.one/f]: 1 uncovered mutation(s); check coverage")
     has_reason(result, "continuation lines")
+
+
+@pytest.mark.parametrize("options,stamp", [({"clean": False}, STAMP), ({}, "bad")])
+def test_form_without_proven_freshness_proves_no_survivor(options, stamp):
+    docs = {"x.edn": snapshot(form(killed=0, survived=1), stamp=stamp)}
+    assert decide(block(row()), docs, **options)["status"] == verdict.INCOMPLETE
+
+
+def test_single_line_form_span_is_valid():
+    result = decide(block(row()), {"x.edn": snapshot(form(start=3, end=3))})
+    assert result["status"] == verdict.PASS

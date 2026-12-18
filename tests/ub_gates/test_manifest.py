@@ -310,3 +310,48 @@ def test_seal_before_rejects_preexisting_and_unlisted(tmp_path: Path) -> None:
         unlisted.before(allowed_files=("out/result.txt",))
     with pytest.raises(DriftError):
         unlisted.check()
+
+
+def test_entry_limit_refuses_the_first_entry_past_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("scripts.ub_gates.manifest._ENTRY_LIMIT", 1)
+    _write(tmp_path, "a.txt", "x")
+    _write(tmp_path, "b.txt", "x")
+    with pytest.raises(ValueError, match="entry limit"):
+        observe(tmp_path, 100)
+
+
+def test_zero_byte_budget_is_accepted(tmp_path: Path) -> None:
+    assert expected(tmp_path, [], 0) == {}
+    assert observe(tmp_path, 0) == {}
+
+
+def test_empty_link_text_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="invalid manifest link text"):
+        expected(tmp_path, [], 100, links={"link": ""})
+
+
+def test_checkpoint_observed_directory_admits_its_parent(tmp_path: Path) -> None:
+    (tmp_path / "out/sub").mkdir(parents=True)
+    assert checkpoint(tmp_path, 100, {}, allowed_dirs=("out/sub",))["out"] == ("dir", None)
+
+
+def test_read_bytes_rejects_symlinked_deep_ancestor(tmp_path: Path) -> None:
+    copy = tmp_path / "copy"
+    _write(copy, "a/b/data.txt", "sealed")
+    seal = Seal(copy, 100, expected(copy, ["a/b/data.txt"], 100))
+    (copy / "a/b").rename(tmp_path / "elsewhere")
+    (copy / "a/b").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    with pytest.raises(DriftError, match="manifest ancestor is not a directory"):
+        seal.read_bytes("a/b/data.txt")
+
+
+def test_read_bytes_admits_a_file_of_exactly_the_limit(tmp_path: Path) -> None:
+    _write(tmp_path, "data.txt", "abcd")
+    seal = Seal(tmp_path, 4, expected(tmp_path, ["data.txt"], 4))
+    assert seal.read_bytes("data.txt") == b"abcd"
+
+
+def test_read_bytes_names_an_unsealed_path(tmp_path: Path) -> None:
+    seal = Seal(tmp_path, 100, {})
+    with pytest.raises(DriftError, match="sealed manifest has no regular file: absent.txt"):
+        seal.read_bytes("absent.txt")

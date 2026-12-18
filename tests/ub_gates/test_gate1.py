@@ -58,6 +58,13 @@ def test_empty_inventory_with_lcov_is_not_reusable():
     assert reusable is False
 
 
+@pytest.mark.parametrize("second, expected_reusable", [(None, False), ([], True), ([fn(name="g")], False)])
+def test_reuse_needs_valid_evidence_from_every_file(second, expected_reusable):
+    functions = {"a.py": [fn()], "b.py": second}
+    reusable = gate1.assess(["a.py", "b.py"], functions, [entry()], HALF, "", True)[1]
+    assert reusable is expected_reusable
+
+
 QUOTE = chr(34)
 BACKSLASH = chr(92)
 
@@ -154,6 +161,7 @@ def test_not_fresh():
     assert result["status"] == verdict.INCOMPLETE
     assert result["reasons"] == [STALE]
     assert result["details"] == {"files": {"a.py": INCOMPLETE_FILE}}
+    assert gate1.assess(["a.py"], {"a.py": [fn()]}, [entry()], HALF, "", False)[1] is False
 
 
 def test_all_evidence_reasons_in_order():
