@@ -4,7 +4,7 @@ title: Enforce accepted UB workflow with a Claude Code mod
 column: todo
 status: tasked
 created: 2026-12-03T00:24:07+0100
-updated: 2026-12-18T12:50:57+0100
+updated: 2026-12-18T13:31:27+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -47,6 +47,7 @@ Fresh client session with no slash commands: edit source and add focused test; r
 2026-12-18 live probe 2 (haiku): git push refused with no receipt. The stop gated a commit made before enable on a clean tree, FAIL on a surviving mutant, then PASS after assertions were added. disable worked. It also showed a gap, fixed in b9a3e14: the receipt covers the work tree but a push sends commits, so a push is now refused while Python files differ from HEAD (shown by the test kit only, 26 of 26, not live).
 2026-12-18 mod gates at d710c38: Gate 1 red for missing coverage (ub-mode.mjs 0% under node, up to CRAP 72; ub-mode-logic.mjs statusText 16.0 and gitCallOf 10.9), complexity 8 or lower everywhere. Gate 2 clean on .mts copies. Gate 3 not tried. Old and new git guard parser agree on 300000 token strings, of which 2346 had a guarded call; old and new ub-mode.mjs were not compared that way.
 2026-12-18 open: d710c38 hooks not yet read by the main agent (delegated old-vs-new review only). Read guard, catch and lock functions old vs new before any push or further hook commit. a22fc9e origin unknown: no commit call found for 12:21:04 in the 5 session transcripts searched.
+2026-12-18 mod hooks, all three gates green at the commit that removes the 11 equivalent mutation sites: crapper --threshold 10 exit 0 with worst CRAP 8.0 (node lcov coverage), dryer on .mts copies no candidate at 0.8, mutator --no-coverage 561 killed 0 survived (mutator cannot read coverage for .mjs, so every site is run). node tests 102/102, claude plugin test 26/26, claude plugin validate exit 0. holdIfRed, holdCatch, guard, catch and lock read old (df7c929) against new: same behaviour.
 
 ## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-12-03
 
