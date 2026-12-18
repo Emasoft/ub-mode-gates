@@ -4,7 +4,7 @@ title: Pin runners and prove gate verdicts
 column: dev
 status: tasked
 created: 2026-12-03T00:27:48+0100
-updated: 2026-12-18T11:54:48+0100
+updated: 2026-12-18T11:56:56+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -76,6 +76,7 @@ Fixtures: raw CRAP rounding to 10, failed coverage with low score, stale/forged 
 - 2026-12-13 LIVE ROWS A-D2 and A-BRANCH (no sweep, nothing stubbed, tool folder from setup_tools). A-D2: the exact pair found by scripts_dev/npt3/d2_search.py (seed 20261203, attempt 20, intersection 60, union 75, jaccard 0.8) as pair.py with a test: g1 PASS (two functions, complexity 1, 11 of 11 lines), g2 FAIL 'pair.py:1-11 and pair.py:14-24 are duplicates at 0.8', g3 INCOMPLETE (policy), verdict FAIL, exit 1; as predicted. A-BRANCH (pyproject.toml with branch = true, one function with an if, both branches tested): FIRST RUN FOUND A DEFECT, g1 INCOMPLETE 'crapper evidence invalid: invalid literal for int() with base 10: jump to line 3', because coverage.py 7.18 writes free text in the branch field of BRDA records and lcov._parse_brda required an integer; fixed in commit 7288f02 (the label is accepted as text and only a missing label is refused; test added). Rerun on a clean fixture: g1 PASS, sign complexity 2, covered 2 of 2, g2 PASS, g3 INCOMPLETE (policy), exit 2 as predicted. NOTE: an untracked binary .coverage file in a project makes the run INCOMPLETE at preflight ('.coverage: is not readable UTF-8 text'); this fails closed and is documented as a limit, projects should gitignore it. Records: reports_dev/ub-runner/20261213_rows/.
 2026-12-18 sweep of 8 modules (records selfgate/*-20261218_*): steps 01-04 exit 0 on all. Mutant sweep exit 0 on gate1, setup_tools, edn, preflight, workcopy. Exit 3 on gate3 (2 survivors) and manifest (1), all equivalent mutants, and on adapter (real survivors). Timeout kills excluded only for edn. lcov, classify, verdict, toolside, gate2 not rerun.
 2026-12-18 rerun at 0ee3947: manifest exit 0 on all steps, no survivors. gate3 had two survivors, both at the END of the sweep window in _fresh (stamp microsecond, upper-bound comparison), exposed because 0ee3947 stopped truncating that end. Test added in 715d224 and run against both mutants. CORRECTION to the 715d224 message: the lower-bound mutant did not survive; older cases already failed on it. gate3 needs one more sweep.
+2026-12-18 adapter rerun at c91acad: all steps exit 0, 180 mutants killed, 0 survived, 0 uncovered. Timeout kills not excluded (longest run 46 s, baseline tests 4 s, factor 10), so some kills may be timeouts. The two gate3 survivors were KILLED in the 09:58 sweep and became survivors because of the 0ee3947 rewrite of the window end.
 
 ## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-12-10
 
