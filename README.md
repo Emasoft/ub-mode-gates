@@ -9,6 +9,9 @@ the tools, the exact commands, and how to wire the rule into Antigravity,
 Muse, Xiaomi Mimo, OpenCode, Cursor, Claude Code, Codex, Trae IDE, Solo,
 Superbrains, or any other coding agent.
 
+It is also a Claude Code plugin with an opt-in automatic check; see
+[Use it as a Claude Code plugin](#use-it-as-a-claude-code-plugin).
+
 > **Origin.** The gates come from
 > [ub-mode](https://github.com/unclebob/ub-mode) by Robert C. Martin
 > (Uncle Bob): *First Make it Work, Then Make it Right, Follow Practice.*
@@ -148,6 +151,8 @@ tested.
 live UML diagram, colored by the CRAP and mutation snapshots in `.metrics/`.
 It is a visualization aid for the "Make it Right" step, not a gate: nothing
 in the gate rule depends on it. It needs the Clojure CLI and Java 21+.
+The plugin does not integrate it: the upstream repo carries no license at the
+pinned commit, so its source is not redistributed here (card `TRDD-S6T5ALD6`).
 
 ```bash
 # from any project you want to view (no local uml-viewer checkout needed)
@@ -161,6 +166,10 @@ chmod +x get-uml-viewer
 
 Prerequisites: **Python 3** (the tools create their own `.venv` on first run)
 and **git**. For uml-viewer only: Clojure CLI + Java 21+.
+
+As a Claude Code plugin you do not clone anything by hand: the `ub-setup` skill
+builds a pinned copy of the three tools (see
+[Use it as a Claude Code plugin](#use-it-as-a-claude-code-plugin)).
 
 ```bash
 # 1. Clone the three gate tools side by side.
@@ -420,42 +429,83 @@ agent's rules file. Short version:
 > failure, fix the code or the test and rerun until green. Never ship a red
 > gate. TDD-first is off; one small test after the change is the test rule.
 
-## The adapter (draft, not accepted)
+## Use it as a Claude Code plugin
 
-`scripts/ub_gates/adapter.py` is an experimental runner that checks the
-gate results instead of trusting an agent's report. It copies the changed
-files and their project to a throwaway folder, runs crapper and dryer there,
-and prints one JSON report and an exit code. It is not part of the skill
-install above, it runs nothing automatically, and no hook or mod calls it.
+This fork (`Emasoft/ub-mode-gates`) is also a Claude Code plugin and its own
+marketplace. Install it, build the tool folder once, then switch the automatic
+check on in each project where you want it:
 
-Status, stated plainly:
-
-- Gate 1 (crapper) and Gate 2 (dryer) results are produced. Gate 3 (mutator)
-  runs only with `--allow-mutation-sweep`; without that grant, code that has
-  mutation sites exits 2. With it, a PASS can rest on kills: the mutator
-  cannot tell a failing test from a timeout, so the adapter lists them as
-  `unverified_kills` in the report and does not block on them. This follows
-  the rule block above, which counts timeouts as kills (agent decision of
-  2026-12-13, card `TRDD-18E5NBUL`; the owner can overrule it).
-- Exit codes: 0 pass or not applicable, 1 a gate failed, 2 incomplete.
-- It needs a pinned tool environment that this repo does not build yet; pass
-  its folder with `--tools-root`. Python projects only; other languages in the
-  changed set make the run incomplete.
-- Isolation is for a careless agent, not a hostile one: it does not stop code
-  that writes anywhere the user can (card `TRDD-UN00T1V6`).
-
-Run it from outside the project, with the repo on `PYTHONPATH`:
-
-```bash
-PYTHONPATH=<this repo> python3 -m scripts.ub_gates.adapter \
-  --root <project> --tools-root <tool environment> --changed-from-git \
-  --allow-project-python --allow-collection --allow-baseline \
-  --allow-crapper-coverage
+```text
+/plugin install ub-mode-gates --marketplace Emasoft/ub-mode-gates
+/ub-mode-gates:ub-setup        # once: builds the pinned tool folder (user-invoked only)
+/ub-mode enable                # per project, typed by you: turns the automatic check on
 ```
 
-`--changed-from-git` adds every file git reports as changed or untracked.
-In a linked worktree it reports incomplete, because `.git` is not a folder
-there.
+Prerequisites: Claude Code 2.1.275 or later; macOS on Apple silicon (the only
+platform the grammar lock was made on, any other is refused before a fetch);
+`git`, `uv` and `python3`; network access for the one-time setup. Nothing is
+compiled. The runner and the automatic check cover Python projects with a
+pytest suite; a changed file in any other language makes the run INCOMPLETE,
+never PASS. The bare tools still work on Clojure, Java, Go, TypeScript, Rust
+and Python by hand.
+
+### What each part does, and how to switch it
+
+| Part | What it does | Skill | Switch on | Switch off |
+| --- | --- | --- | --- | --- |
+| The rule and the manual gates | tells the agent to run the three gates after every change and what green means | `ub-gates` | the plugin is enabled | `/plugin disable ub-mode-gates` |
+| The tool setup | fetches the three tools at their pinned commits, a hash-pinned Python environment and the prebuilt grammar into the plugin data folder | `ub-setup` (user-invoked only) | `/ub-mode-gates:ub-setup` | never run it, or delete `${CLAUDE_PLUGIN_DATA}/tools` |
+| The runner | runs the gates in a throwaway copy of the project and prints one JSON verdict | described in `ub-gates` | run on request, or by the automatic check | it runs only when called |
+| The automatic check | when a turn, a subagent or a task ends, runs the runner unless a receipt already covers the exact tree, and blocks that end on a red, missing or stale result; also refuses `git commit` and `git push` with no current receipt | `ub-mode-help` | `/ub-mode enable` (you type it; the model cannot) | `/ub-mode disable` pauses it without removing anything; `/ub-mode status` shows the state |
+| The UML viewer | not integrated: the candidate has no license at the pinned commit and its Clojure CLI is not installed here (card `TRDD-S6T5ALD6`) | none | none | none |
+
+The automatic check is **off until you turn it on**, in every project.
+
+### What the automatic check guarantees, and what it does not
+
+It holds an agent that skips the gates. It is **not tamper-proof**: it does not
+cover a session without the plugin, you pressing Esc, a commit made from another
+terminal, a shell form its guard does not parse, or code that deliberately
+writes where you can write (cards `TRDD-UN00T1V6` and `TRDD-PCZ12Q5J`). A
+missing tool folder, a missing runner or a failed run is reported as such and is
+never counted as a pass. With no usable receipt, the check also gates every
+file changed in commits that no remote-tracking branch has; in a repository
+with no remote-tracking branch, commits made while it was off are not checked.
+
+## The runner
+
+`scripts/ub_gates/adapter.py` checks the gate results instead of trusting an
+agent's report. It copies the changed files and their project to a throwaway
+folder, runs crapper, dryer and (with a grant) mutator there, and prints one
+JSON report and an exit code. Everything the skills and the automatic check say
+about it is stated here.
+
+- Exit codes: 0 pass or not applicable, 1 a gate failed, 2 incomplete.
+- Gate 3 (mutator) runs only with `--allow-mutation-sweep`; without that grant,
+  code that has mutation sites exits 2. With it, a PASS can rest on kills: the
+  mutator cannot tell a failing test from a timeout, so the report lists them as
+  `unverified_kills` and does not block on them. This follows the rule block
+  above, which counts timeouts as kills (agent decision of 2026-12-13, card
+  `TRDD-18E5NBUL`; the owner can overrule it). Run the sweep on a quiet machine:
+  a test run that times out under load counts as a kill.
+- It needs the pinned tool folder (`ub-setup`), passed with `--tools-root`. A
+  tool clone off its pin or dirty, or a grammar file with another hash, makes the
+  run INCOMPLETE before any tool starts.
+- An untracked binary file such as `.coverage` makes the run INCOMPLETE at the
+  preflight; keep such files in `.gitignore`.
+- Isolation is for a careless agent, not a hostile one.
+
+Run it by hand from outside the project, with the plugin on `PYTHONPATH`:
+
+```bash
+cd /tmp && PYTHONPATH=<plugin folder> python3 -m scripts.ub_gates.adapter \
+  --root <project> --tools-root <tool folder> --changed-from-git \
+  --allow-project-python --allow-collection --allow-baseline \
+  --allow-crapper-coverage --allow-mutation-sweep
+```
+
+`--changed-from-git` adds every file git reports as changed or untracked. In a
+linked worktree it reports incomplete, because `.git` is not a folder there.
 
 ## Attribution
 
