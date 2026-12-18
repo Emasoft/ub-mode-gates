@@ -4,7 +4,7 @@ title: Verify and document distribution
 column: todo
 status: tasked
 created: 2026-12-03T00:29:35+0100
-updated: 2026-12-18T14:01:04+0100
+updated: 2026-12-18T14:02:17+0100
 current-owner: user
 created-by: user
 task-type: audit
@@ -41,3 +41,4 @@ Install reproduces outside the checkout; every prior proof linked; unsupported p
 2026-12-18 AGENT DECISION: before publishing, push from a new branch that omits commit c91acad (a worker report with harness notes, which belongs in reports_dev). feat/ub-mode-mod keeps its history unrewritten. A copy of the report is in reports_dev/sonnet-worker.
 2026-12-18 published: Emasoft/ub-mode-gates main at 19edc77, installed 0.2.0. Live run 1 of the installed files (loaded as a plugin folder, probe session, haiku): enable ON, git push refused without a receipt, stop held on a surviving mutant, then PASS and receipt. Its tool folder and fixture .venv came from the checkout; no push after the PASS; user-level enablement and the plugin data folder not exercised. Setup script of the installed copy built a tool folder from empty outside the checkout (ok true).
 2026-12-18 hooks type check (tsc --checkJs on the two .mjs files, no mods API types, so no host call is checked): passes with --strict false after fcaef52 (a comment-only type annotation, not in the published 0.2.0). With --noImplicitAny false it reports 20 possibly-undefined or possibly-null errors; agent reading: narrowing limits, not defects. Full strict mode also reports implicit-any errors, not reviewed. Gates on fcaef52: crapper exit 0 (worst 8.0), dryer no candidate, mutator 177 of 177 killed. claude plugin test not rerun for this comment-only commit. Second live run of the installed copy (fresh tool folder, own .venv, push after PASS): no report received.
+2026-12-18 correction and follow-up: the second live run reported; its first setup step did not finish in 300 s and no transcript was written, so it tested nothing (load high). The gates on fcaef52 ran on a scratch copy; Gate 3 reran hooks/ub-mode.mjs only (ub-mode-logic.mjs unchanged since its 384/384 run). The 20 null-check errors: changesToGate and utf8 read, the flagged values are always defined.
