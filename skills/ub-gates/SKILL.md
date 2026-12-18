@@ -25,7 +25,7 @@ each creates its own `.venv` on first run, Python 3 required.
 crapper --threshold 10 <changed paths>   # Gate 1: every function under CRAP 10
 dryer --threshold 0.8 <changed paths>    # Gate 2: no duplication at 0.8 or above
 mutator --scan <changed paths>           # Gate 3: list the mutation sites
-mutator <changed paths>                  # Gate 3: run them (exit 0 = all killed)
+mutator --max-workers 1 <changed paths>  # Gate 3: run them (exit 0 = all killed)
 ```
 
 ## Proving a run (Python projects)
@@ -79,7 +79,7 @@ it on, and turning it off pauses it without removing anything.
 ## The rule
 
 - Run the gates after **every** change. Scope to the change with the changed
-  paths (or `--changed`); run the full tree before a release or a merge.
+  paths (or `--changed`, mutator always with `--max-workers 1`); run the full tree before a release or a merge.
 - **Fail =** fix the code or the test, then rerun the failing gate from the
   top. A red gate is never shipped, never "fixed later", never silenced by
   excluding a file. If a gate cannot run, that is a blocker to report, not

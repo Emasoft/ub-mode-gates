@@ -33,7 +33,7 @@ ENV_REASONS = {
     "pth": f"tool env: site-packages must hold one .pth, {PTH_NAME}, naming exactly the three tool src folders",
     "no_customize": "tool env: site-packages holds a sitecustomize or usercustomize module",
     "isolated": "tool env: pyvenv.cfg does not set include-system-site-packages = false, or bin/pyvenv.cfg exists",
-    "locked": "tool env: installed packages differ from tools/lock/requirements.lock; run the ub-setup skill to repair, and if this reason stays delete envs/ub in the tool folder and run it again",
+    "locked": "tool env: installed packages differ from tools/lock/requirements.lock; ask the owner to run /ub-setup, and if this reason stays move envs/ub out of the tool folder and run it again",
 }
 INTERPRETERS = (".venv/bin/python", "venv/bin/python")
 MARKER_FILES = ("pytest.ini", "conftest.py")

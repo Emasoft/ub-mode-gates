@@ -129,9 +129,9 @@ Zero survivors, zero uncovered lines in changed code.
 | Command | What it does |
 |---|---|
 | `mutator --scan <path>` | List mutation sites, do not run tests. Start here to see the scope. |
-| `mutator <path>` | Run mutants for that file or directory. |
-| `mutator --changed` | Only git additions and edits. |
-| `mutator --mutate-all` | Rerun killed mutants too (normal runs are differential: survivors + changed functions only). |
+| `mutator --max-workers 1 <path>` | Run mutants for that file or directory. Keep one worker: with more, a test that fails only in another worker counts as a kill. |
+| `mutator --max-workers 1 --changed` | Only git additions and edits. |
+| `mutator --max-workers 1 --mutate-all` | Rerun killed mutants too (normal runs are differential: survivors + changed functions only). |
 
 Exit codes: `0` = every executed mutant was killed; `2` = the baseline tests
 fail (fix the tests first); `3` = a mutant survives. A failed baseline does
@@ -199,7 +199,7 @@ crapper --no-coverage --threshold 10 <changed paths>   # Gate 1 (quick, complexi
 crapper --threshold 10 <changed paths>                 # Gate 1 (full)
 dryer --threshold 0.8 <changed paths>                  # Gate 2
 mutator --scan <changed paths>                         # Gate 3: see the sites
-mutator <changed paths>                                # Gate 3: run them
+mutator --max-workers 1 <changed paths>               # Gate 3: run them
 ```
 
 **Pass =** crapper's worst score under 10 (exit 0 with `--threshold 10`),
@@ -501,6 +501,11 @@ about it is stated here.
   `.toml`, `.cfg`, `.ini`, `.json`, `.yaml`, `.yml` or `.lock` (lower case), or
   are `.gitignore` or `LICENSE`. `CMakeLists.txt` is parsed. Any other text that
   does not parse, and any binary file, makes the run INCOMPLETE.
+- A changed helper in a nested test folder (`pkg/tests/helper.py`) makes the run
+  INCOMPLETE when there are other changed source files and all are outside its top folder.
+  A changed source file that pytest does not collect leaves gate 3 INCOMPLETE
+  when it is under a top-level `test`, `tests`, `spec`, `specs` or `__tests__`
+  folder or `src/test(s)`, or is named `test_*.py` or `*_test.py`.
 - Isolation is for a careless agent, not a hostile one.
 
 Run it by hand from outside the project, with the plugin on `PYTHONPATH`:

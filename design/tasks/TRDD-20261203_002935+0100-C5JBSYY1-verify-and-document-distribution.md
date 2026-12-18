@@ -4,7 +4,7 @@ title: Verify and document distribution
 column: todo
 status: tasked
 created: 2026-12-03T00:29:35+0100
-updated: 2026-12-18T21:01:55+0100
+updated: 2026-12-18T22:53:32+0100
 current-owner: user
 created-by: user
 task-type: audit
@@ -44,3 +44,8 @@ Install reproduces outside the checkout; every prior proof linked; unsupported p
 2026-12-18 correction and follow-up: the second live run reported; its first setup step did not finish in 300 s and no transcript was written, so it tested nothing (load high). The gates on fcaef52 ran on a scratch copy; Gate 3 reran hooks/ub-mode.mjs only (ub-mode-logic.mjs unchanged since its 384/384 run). The 20 null-check errors: changesToGate and utf8 read, the flagged values are always defined.
 2026-12-18 correction of the entry above: in the lost second live run the first prompt was typed but never submitted (no Bash call, no transcript), so the setup command never ran. The cause is unknown; high load is only a guess.
 - 2026-12-18T21:01:55+0100 SKILL AUDIT (read the three SKILL.md files and the command handlers of hooks/ub-mode.mjs): ub-gates runs the gates, ub-mode-help documents enable, disable, status and matches enable/disable/statusReport, ub-setup builds and checks tools. Gap fixed: ub-setup did not say what to do when the lock refusal stays. ub-mode-help lists disable releasing a held stop as not shown live. STILL OWED here: a live in-session run of the installed 0.2.2 (none was run), including the plugin-data tool folder, user-level enablement and push after PASS.
+- 2026-12-18T22:27:04+0100 the 2026-12-18 probe of installed 0.2.3 (launched about 22:13) never reported: treat it as lost, nothing shown by it. Still owed: live run of 0.2.3 with a changed README.md beside a Python file, a push before any receipt, the plugin-data tool folder and user-level enablement.
+- 2026-12-18T22:31:59+0100 CORRECTION: the 0.2.3 probe was not lost; its report arrived later. Live in a fresh session with the installed 0.2.3 folder (haiku): enable ON with a proven tool folder; a change of calc.py plus test_calc.py ran the gates, PASS, receipt current; a chained add, commit and push was refused because Python files differed from HEAD, and nothing was committed or pushed. Not shown: a changed README.md, a red result, a successful push after commit, the plugin-data tool folder (tool folder was under /private/tmp; plugin loaded from a folder, inline data), user-level enablement.
+- 2026-12-18T22:35:30+0100 still owed, omitted from the previous Not shown list: a push refused for lack of a receipt (the refusal seen was the differ-from-HEAD rule). Also owed before publishing e9fe460: claude plugin test and the three gates on hooks/ub-mode-logic.mjs.
+- 2026-12-18T22:38:08+0100 e9fe460: claude plugin test 26 pass 0 fail and validate exit 0 on a clean copy. The three gates on hooks/ub-mode-logic.mjs are still owed.
+- 2026-12-18T22:53:31+0100 a second probe of 0.2.3 (push without receipt, README.md change, commit then push) was launched about 22:36 and has not reported.

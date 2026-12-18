@@ -22,7 +22,7 @@ TypeScript, Rust, and Python.
 crapper --threshold 10 <changed paths>   # Gate 1: every function under CRAP 10
 dryer --threshold 0.8 <changed paths>    # Gate 2: no duplication at 0.8 or above
 mutator --scan <changed paths>           # Gate 3: list the mutation sites
-mutator <changed paths>                  # Gate 3: run them (exit 0 = all killed)
+mutator --max-workers 1 <changed paths>  # Gate 3: run them (exit 0 = all killed)
 ```
 
 ### What each gate means
@@ -51,7 +51,7 @@ mutator <changed paths>                  # Gate 3: run them (exit 0 = all killed
 ### The rule
 
 - Run the gates after **every** change. Scope to the change with the
-  changed paths (or `--changed`); run the full tree before a release or
+  changed paths (or `--changed`, mutator always with `--max-workers 1`); run the full tree before a release or
   a merge.
 - **Pass =** crapper worst score under 10, dryer no candidate ≥ 0.8,
   mutator exit 0.

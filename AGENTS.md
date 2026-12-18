@@ -30,7 +30,7 @@ TypeScript, Rust, and Python.
 crapper --threshold 10 <changed paths>   # Gate 1: every function under CRAP 10
 dryer --threshold 0.8 <changed paths>    # Gate 2: no duplication at 0.8 or above
 mutator --scan <changed paths>           # Gate 3: list the mutation sites
-mutator <changed paths>                  # Gate 3: run them (exit 0 = all killed)
+mutator --max-workers 1 <changed paths>  # Gate 3: run them (exit 0 = all killed)
 ```
 
 - **Gate 1, crapper (CRAP score).** CRAP = CC² × (1 − coverage)³ + CC.
