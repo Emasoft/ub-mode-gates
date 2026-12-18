@@ -4,7 +4,7 @@ title: Pin runners and prove gate verdicts
 column: dev
 status: tasked
 created: 2026-12-03T00:27:48+0100
-updated: 2026-12-18T14:46:48+0100
+updated: 2026-12-18T14:57:35+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -83,6 +83,7 @@ Fixtures: raw CRAP rounding to 10, failed coverage with low score, stale/forged 
 2026-12-18 DEFECT (row A-PTH), in published 0.2.0: a tool folder whose ub-tools.pth points crapper at a modified copy outside the checked clone passes setup_tools --check (ok true) and the adapter returns PASS; the tool interpreter was confirmed to import the modified copy. Expected: INCOMPLETE with no tool invoked. Fix in preflight.tool_env_reasons in progress. Also from the live rows, not yet analysed: A-C6 and A-D4 exit 2 where FAIL was registered.
 2026-12-18 A-PTH scope: 0.2.0 shipped with this item unimplemented (deferred in pair 4). The fix being drafted covers only a module redirected outside its clone. Still open after it: a changed or added .pth or customize file that runs code while the modules resolve normally, and a tool environment that does not match its lock. All 21+ rows of the first run finished (ROWS-DONE 14:20:15) before preflight.py was edited. That a fake tool could pass the gates is an inference: the planted copy changed only a version string.
 2026-12-18 A-PTH design (proposal reviewed PASS): location check plus file-only checks before the tool interpreter is launched (one .pth ub-tools.pth with the three resolved clone src paths, no sitecustomize or usercustomize, include-system-site-packages false), on both the setup --check path and the adapter collect/check path. Live rows after the first 21 (exit codes only): M7-strong 0, M12 2, STALE-strong 0, STALE-weak 1, FRESH 1, all as registered. So far 23 of 26 rows match; A-PTH, A-C6, A-D4 do not.
+2026-12-18 live rows report (reports_dev/sonnet-worker/20261218_142227+0100-live-rows.md): 26 adapter runs, 24 rows, code equal to fcaef52, 1-minute load 34-64. Timeout kills NOT excluded for A-G1, A-PTH, A-C2 g3, A-M6, A-M7 strong, A-STALE strong: unconfirmed until rerun at low load. A-TESTNAME not run (needs a new fixture). Verdict mismatches: A-PTH, A-C6, A-D4; g3-only mismatches: A-C1, A-C5. Cause of C1/C5/C6/D4: a changed file with no coverage record gives g3 INCOMPLETE instead of FAIL uncovered (open). Baseline rows C4, M3, M4: crapper and dryer still launched after a failing baseline (open). Before committing the A-PTH fix: run test_preflight, test_adapter and test_setup_tools. The 2026-12-18 live green path through the mod used the checkout tool folder and .venv. TRDD-PCZ12Q5J not yet read for the forged-coverage item.
 
 ## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-12-10
 
