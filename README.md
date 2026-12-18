@@ -497,6 +497,10 @@ about it is stated here.
   before the tool clones are checked.
 - When the tests collect no coverage data, gate 3 runs no mutant: every listed
   site counts as uncovered.
+- Changed files must parse as Python unless they end in `.md`, `.rst`, `.txt`,
+  `.toml`, `.cfg`, `.ini`, `.json`, `.yaml`, `.yml` or `.lock` (lower case), or
+  are `.gitignore` or `LICENSE`. `CMakeLists.txt` is parsed. Any other text that
+  does not parse, and any binary file, makes the run INCOMPLETE.
 - Isolation is for a careless agent, not a hostile one.
 
 Run it by hand from outside the project, with the plugin on `PYTHONPATH`:

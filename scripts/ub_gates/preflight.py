@@ -38,6 +38,10 @@ ENV_REASONS = {
 INTERPRETERS = (".venv/bin/python", "venv/bin/python")
 MARKER_FILES = ("pytest.ini", "conftest.py")
 SETTINGS_FILES = ("pyproject.toml", "setup.cfg", "tox.ini")
+# Files that hold no code, so the Python parse check does not apply. A closed list on purpose: any other
+# name (a shell or C source, a script without suffix) must still parse, or it would pass with no gate at all.
+NON_CODE_SUFFIXES = (".md", ".rst", ".txt", ".toml", ".cfg", ".ini", ".json", ".yaml", ".yml", ".lock")
+NON_CODE_NAMES = (".gitignore", "LICENSE")
 PARSE_CODE = "import ast, sys; ast.parse(open(sys.argv[1], \"rb\").read())"
 # Where a module would load from, found by the import system without running any of its code: the file of a
 # module or package, else every folder of a namespace package; nothing when it is not found.
@@ -316,12 +320,18 @@ def _parses(interpreter, file):
     return _succeeded(_run([interpreter, "-B", "-I", "-c", PARSE_CODE, str(file)], {"PATH": os.defpath}))
 
 
+def _is_non_code(file):
+    if file.name == "CMakeLists.txt":  # build code under a text suffix
+        return False
+    return file.suffix in NON_CODE_SUFFIXES or file.name in NON_CODE_NAMES
+
+
 def _inside_facts(top, resolved, interpreter):
     utf8 = _is_utf8(resolved)
     return {
         "skip_part": skip_part(resolved.relative_to(top)),
         "utf8": utf8,
-        "parses": utf8 and _parses(interpreter, resolved),
+        "parses": utf8 and (_is_non_code(resolved) or _parses(interpreter, resolved)),
     }
 
 

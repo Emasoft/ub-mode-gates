@@ -126,6 +126,6 @@ uncommitted gated files (test kit only), the Desktop app and IDE extensions.
 - `/ub-mode` is not found: the mod did not load. Run `/plugin` and check that
   ub-mode-gates is enabled and shows a mod.
 - Every stop is blocked with "could not run": run `/ub-mode status`, then build
-  or repair the tool folder with the `ub-setup` skill.
+  or repair the tool folder with `/ub-setup`.
 - The seal key file is damaged: `/ub-mode enable` reports it with its path.
   Remove that file from a terminal and type `/ub-mode enable` again.

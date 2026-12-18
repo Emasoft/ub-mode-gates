@@ -1,10 +1,10 @@
 ---
 trdd-id: HAQ8AU6A
 title: Enforce accepted UB workflow with a Claude Code mod
-column: todo
+column: blocked
 status: tasked
 created: 2026-12-03T00:24:07+0100
-updated: 2026-12-18T13:31:27+0100
+updated: 2026-12-18T21:14:34+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -16,7 +16,9 @@ approved: true
 approval-judge: user
 approval-datetime: 2026-12-03T00:24:07+0100
 npt: XGI4SIVN,UN00T1V6,18E5NBUL
-eht: S6T5ALD6,C5JBSYY1
+eht: [TRDD-S6T5ALD6, TRDD-C5JBSYY1]
+blocked-by: [TRDD-18E5NBUL]
+pre-block-column: todo
 ---
 
 # Enforce accepted UB workflow with a Claude Code mod

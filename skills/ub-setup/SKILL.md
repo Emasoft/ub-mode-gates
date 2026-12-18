@@ -5,6 +5,7 @@ description: >
   ub-mode gates run. Use when the user says "set up the ub tools", "ub setup",
   "install the gate tools", or when a gate run or /ub-mode status reports that
   the tool folder is missing or is not the proven one. Does not run the gates.
+  Only the person runs it (/ub-setup); the model cannot load it.
 disable-model-invocation: true
 allowed-tools: Bash(PYTHONPATH="${CLAUDE_PLUGIN_ROOT}" python3 -m scripts.ub_gates.setup_tools *)
 ---
@@ -42,6 +43,8 @@ whose hashes are recorded in the plugin.
 3. Read the JSON it prints. `"ok": true` is success; `reasons` lists what is
    still wrong. Exit codes: 0 the folder is the proven one, 1 it is not (the
    reasons say why), 2 the platform or a step was refused.
+4. If the reason about packages differing from the lock stays after step 2,
+   tell the user to move `envs/ub` out of the tool folder, then run step 2 again.
 
 ## What it never does
 

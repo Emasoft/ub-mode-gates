@@ -739,6 +739,18 @@ def test_source_facts_that_does_not_parse(tmp_path, monkeypatch):
     assert preflight.source_facts(tmp_path, "a.py", "py")["parses"] is False
 
 
+@pytest.mark.parametrize("name", ["README.md", "requirements.txt", ".gitignore", "LICENSE"])
+def test_source_facts_does_not_parse_a_non_code_file(tmp_path, name):
+    (tmp_path / name).write_text("if [ -n x ]; then\n")
+    assert preflight.source_facts(tmp_path, name, sys.executable)["parses"] is True
+
+
+@pytest.mark.parametrize("name", ["x.py", "x.sh", "x.c", "script", "CMakeLists.txt"])
+def test_source_facts_still_parses_every_other_file(tmp_path, name):
+    (tmp_path / name).write_text("if [ -n x ]; then\n")
+    assert preflight.source_facts(tmp_path, name, sys.executable)["parses"] is False
+
+
 def test_source_facts_is_not_utf8_so_it_is_never_parsed(tmp_path, monkeypatch):
     (tmp_path / "a.py").write_bytes(b"# -*- coding: latin-1 -*-\nx = \"\xe9\"\n")
     monkeypatch.setattr(preflight, "_parses", lambda interpreter, file: True)

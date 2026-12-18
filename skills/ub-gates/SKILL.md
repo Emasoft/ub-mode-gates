@@ -16,8 +16,8 @@ gates from the project root. The tools are crapper, dryer, and mutator
 https://github.com/unclebob/dryer,
 https://github.com/unclebob/mutator). Run by hand they work on Clojure, Java,
 Go, TypeScript, Rust, and Python. The plugin keeps its own pinned copy of the
-three tools in `${CLAUDE_PLUGIN_DATA}/tools`; the `ub-setup` skill builds and
-checks it. If you run the bare commands instead, install the tools first:
+three tools in `${CLAUDE_PLUGIN_DATA}/tools`; the owner builds and checks it
+with `/ub-setup`. If you run the bare commands instead, install the tools first:
 clone the three repos side by side (mutator needs crapper at `../crapper`),
 each creates its own `.venv` on first run, Python 3 required.
 
@@ -42,7 +42,7 @@ cd /tmp && PYTHONPATH="${CLAUDE_PLUGIN_ROOT}" python3 -m scripts.ub_gates.adapte
   --allow-crapper-coverage --allow-mutation-sweep
 ```
 
-- It needs the pinned tool folder: build or check it with the `ub-setup` skill.
+- It needs the pinned tool folder: ask the owner to build or check it with `/ub-setup`.
 - Python projects only. A changed file in any other language makes the run
   INCOMPLETE, never PASS.
 - Gate 3 follows the rule below: the mutator cannot tell a failing test from
