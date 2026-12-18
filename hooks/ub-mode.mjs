@@ -312,6 +312,7 @@ async function runAndDecide($, ctx, snap, tools, extra) {
 /** Runs the adapter until it ends or a disable cancels it: { kind: done, result }, { kind: error, err } or { kind: cancelled }. */
 async function raceRun($, ctx, snap, tools, extra) {
   const id = ctx.paths.id
+  /** @type {(reason?: unknown) => void} */
   let cancel = () => undefined
   const cancelled = new Promise((resolve) => {
     cancel = resolve
