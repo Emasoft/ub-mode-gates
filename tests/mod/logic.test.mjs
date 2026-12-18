@@ -339,3 +339,124 @@ test('safeJson and trimSlash at their edges; a quoted escape or a git call with 
   assert.deepEqual(subs("echo 'a\\b' && git push"), ['push'])
   assert.deepEqual(subs('git push "a\\'), ['push'])
 })
+
+test('utf8 matches TextEncoder at every encoding boundary', () => {
+  for (const s of ['\u007f', '\u0080', '\u07ff', '\u0800', '\ud7ff', '\ud800', '\udfff', '\ue000', '\uffff', '\u{10000}', '\u{10ffff}']) {
+    assert.deepEqual(L.utf8(s), [...new TextEncoder().encode(s)], s.codePointAt(0).toString(16))
+  }
+})
+
+test('hexBytes reads each pair once, a 64-byte key is used as it is, and sameText compares the first character', () => {
+  assert.deepEqual(L.hexBytes('0aff'), [10, 255])
+  assert.equal(L.hexBytes('abc'), null)
+  const key64 = 'k'.repeat(64)
+  assert.equal(L.hmacHex(key64, 'm'), createHmac('sha256', key64).update('m').digest('hex'))
+  assert.equal(L.sameText('xbc', 'abc'), false)
+})
+
+test('the state seal covers the tool folder, and every malformed field is a shape problem', () => {
+  const on = JSON.parse(L.sealState({ root: ROOT, enabled: true, toolsRoot: '/t', at: AT }, KEY))
+  assert.equal(on.mac, L.hmacHex(KEY, ['ub-mode-state', 1, ROOT, 'on', '/t', AT].join('\n')))
+  assert.match(L.readState(JSON.stringify({ ...on, toolsRoot: '/u' }), KEY, ROOT).reason, /seal does not match/)
+  const shape = { status: 'invalid', enabled: true, toolsRoot: null, reason: 'the state file has an unexpected shape' }
+  const bads = [null, 7, { ...on, v: 2 }, { ...on, enabled: 'yes' }, { ...on, root: 5 }, { ...on, at: 5 }, { ...on, mac: 5 }, { ...on, toolsRoot: 5 }]
+  for (const bad of bads) assert.deepEqual(L.readState(JSON.stringify(bad), KEY, ROOT), shape, JSON.stringify(bad))
+})
+
+test('a receipt keeps its base and report, and a wrong version or a non-record is a shape problem', () => {
+  const sealed = JSON.parse(L.sealReceipt({ root: ROOT, base: 'h1', tree: 't1', verdict: 'PASS', report: 'd', at: AT }, KEY))
+  assert.deepEqual([sealed.base, sealed.report], ['h1', 'd'])
+  const bare = JSON.parse(L.sealReceipt({ root: ROOT, tree: 't1', verdict: 'CLEAN', at: AT }, KEY))
+  assert.deepEqual([bare.base, bare.report], ['', ''])
+  // Version 2, sealed with the right key: only the version check can refuse it.
+  const v2 = { ...sealed, v: 2, mac: L.hmacHex(KEY, ['ub-mode-receipt', 2, ROOT, 'h1', 't1', 'PASS', 'd', AT].join('\n')) }
+  const shape = { status: 'invalid', reason: 'the receipt has an unexpected shape' }
+  for (const bad of [v2, null]) assert.deepEqual(L.parseReceipt(JSON.stringify(bad), KEY), shape, JSON.stringify(bad))
+})
+
+test('errText: the message of an error object, else the value as text', () => {
+  assert.equal(L.errText(new Error('boom')), 'boom')
+  assert.equal(L.errText('plain'), 'plain')
+  assert.equal(L.errText(null), 'null')
+  assert.equal(L.errText({ message: 5 }), '[object Object]')
+})
+
+test('clean cuts above 400 characters and clip above MAX_MESSAGE_CHARS, keeping the start', () => {
+  const at400 = 'b' + 'a'.repeat(399)
+  assert.equal(L.clean(at400), at400)
+  assert.equal(L.clean(at400 + 'a'), 'b' + 'a'.repeat(396) + '...')
+  const atMax = 'b' + 'a'.repeat(L.MAX_MESSAGE_CHARS - 1)
+  assert.equal(L.clip(atMax), atMax)
+  assert.equal(L.clip(atMax + 'a'), 'b' + 'a'.repeat(L.MAX_MESSAGE_CHARS - 4) + '...')
+})
+
+test('summarizeReport lists only what did not pass, with exact counts', () => {
+  const functions = [
+    { name: 'ok', complexity: 1, covered: 1, total: 1, status: 'PASS' },
+    { name: 'nostatus', complexity: 2, covered: 0, total: 1 },
+    null,
+    { name: 'bad', complexity: 9, covered: 0, total: 4, status: 'FAIL' },
+  ]
+  const g3files = { 'c.py': { survived: 1 }, 'd.py': { uncovered: 1 }, 'e.py': { survived: 0, uncovered: 0, killed: 5 } }
+  const r = {
+    preflight: { status: 'PASS', reasons: ['ignored'] },
+    gates: {
+      g1: { status: 'FAIL', reasons: [], details: { files: { 'a.py': { functions } } } },
+      g2: { status: 'FAIL', reasons: ['one pair'], details: { files: { 'b.py': { pairs: [{}] } } } },
+      g3: { status: 'FAIL', reasons: ['r'], details: { files: g3files } },
+    },
+  }
+  assert.deepEqual(L.summarizeReport(r), [
+    'Gate 1 crapper (CRAP under 10) FAIL',
+    '  a.py: bad: complexity 9, covered 0/4',
+    'Gate 2 dryer (similarity under 0.8) FAIL: one pair',
+    '  b.py: 1 similar pair(s)',
+    'Gate 3 mutator (no survivors, no uncovered lines) FAIL: r',
+    '  c.py: survived 1, uncovered 0, killed 0',
+    '  d.py: survived 0, uncovered 1, killed 0',
+  ])
+  const quiet = { preflight: { reasons: ['no status'] }, gates: { g1: { status: 'PASS', reasons: [] }, g2: { status: 'NOT_APPLICABLE', reasons: [] } } }
+  assert.deepEqual(L.summarizeReport(quiet), [])
+  assert.deepEqual(L.summarizeReport({ preflight: null, gates: null }), [])
+  assert.deepEqual(L.summarizeReport(null), [])
+})
+
+test('an unknown verdict and a tool check with no reasons get their own reason', () => {
+  assert.deepEqual(L.interpretAdapter({ exitCode: 0, stdout: '{"verdict":"MAYBE"}', stderr: '' }).lines, ['the gate report names no known verdict'])
+  assert.deepEqual(L.interpretToolCheck({ exitCode: 1, stdout: '{"ok": false, "reasons": []}', stderr: '' }), { ok: false, reasons: ['the tool check exited 1'] })
+})
+
+test('lockInfo: a lock is live up to its deadline; one with no number deadline has expired', () => {
+  assert.equal(L.lockInfo(L.lockText('s1', 1000), 1000 + L.LOCK_TTL_MS).expired, false)
+  const expired = { expired: true, owner: '', startedAt: 0 }
+  for (const text of ['{', '{"startedAt":1,"owner":"o"}', '{"deadline":"9","startedAt":1}']) assert.deepEqual(L.lockInfo(text, 5), expired, text)
+})
+
+test('shellSegments keeps quoted words whole, one word per segment, and a trailing backslash as it is', () => {
+  assert.deepEqual(L.shellSegments('ls'), [['ls']])
+  assert.deepEqual(L.shellSegments('ls; pwd;'), [['ls'], ['pwd']])
+  assert.deepEqual(L.shellSegments(`echo 'a b' "c d" ""`), [['echo', 'a b', 'c d', '']])
+  assert.deepEqual(L.shellSegments('echo "a\\'), [['echo', 'a\\']])
+  assert.deepEqual(L.shellSegments('ls a\\'), [['ls', 'a\\']])
+})
+
+test('gitCalls: a lone wrapper, a leading option word, -C with no folder and git with no subcommand name no call', () => {
+  for (const cmd of ['sudo', '-x git push', 'git -C a -C', 'git --no-pager']) assert.deepEqual(L.gitCalls(cmd), [], cmd)
+})
+
+test('protectedNeedles adds the home spellings only for a data folder under a real home', () => {
+  const home = ['/users/me/data/x/ub-mode', '~/data/x/ub-mode', '$home/data/x/ub-mode', '${home}/data/x/ub-mode', 'x/ub-mode']
+  assert.deepEqual(L.protectedNeedles('/Users/me/data/x', '/Users/me'), home)
+  for (const h of ['/Users/other', '/', '']) assert.deepEqual(L.protectedNeedles('/srv/data', h), ['/srv/data/ub-mode', 'data/ub-mode'], h)
+  assert.equal(L.mentionsProtected('/srv/data/ub-mode', ['/srv/data/ub-mode']), true)
+})
+
+test('message numbers: the busy age floors at 0 s, the run time is in seconds, the no-Python note lists at most 5 files', () => {
+  assert.match(L.busyMessage(1000, 1000), /\(started 0 s ago\)/)
+  const st = { root: ROOT, tools: '/t', check: { ok: true, reasons: [] }, receipt: { label: 'none', reason: '' }, lastRed: false, running: 5000, folder: '/d', state: { status: 'absent' } }
+  assert.match(L.statusText(st), /\ngate run: in progress for 5 s\n/)
+  const head = 'no Python source changed, so the gates did not run'
+  assert.equal(L.noPythonNote([]), `${head}. Receipt written for this tree.`)
+  assert.equal(L.noPythonNote(['a', 'b', 'c', 'd', 'e']), `${head}; not gated, no runner for their language: a, b, c, d, e. Receipt written for this tree.`)
+  assert.match(L.noPythonNote(['a', 'b', 'c', 'd', 'e', 'f']), /a, b, c, d, e, \.\.\.\. Receipt/)
+})

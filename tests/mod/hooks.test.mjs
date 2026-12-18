@@ -264,6 +264,20 @@ test('with no plugin data folder nothing is gated, guarded or toggled', async ()
   assert.match(await textOf(command(w, 'status')), /not inside a git repository/)
 })
 
+// Second on purpose: the module makes its tmp folder at the first snapshot of the session, and no hook has seen
+// ub-mode ON before this test.
+test('the first snapshot of the session makes the tmp folder once, and the git guard alone marks the mode ON', async () => {
+  const w = await enabled()
+  assert.match(await denyOf(bash(w, 'git commit -m x')), /git commit refused/)
+  assert.equal(w.files.has(`${w.paths.tmp}/.keep`), true)
+  // Only the guard saw ub-mode ON, so a guard that then fails still refuses git.
+  w.breakOp('env.sync')
+  assert.match(await denyOf(bash(w, 'git commit -m x')), /receipt check for this git command failed/)
+  const later = await enabled()
+  assert.match(await denyOf(bash(later, 'git commit -m x')), /git commit refused/)
+  assert.equal(later.files.has(`${later.paths.tmp}/.keep`), false)
+})
+
 test('outside a git repository a stop passes and the command changes nothing', async () => {
   const setups = [
     (w) => {
@@ -773,4 +787,183 @@ test('enable keeps the pinned tool folder until a new one is named; UB_GATES_TOO
     ['status', /interpreter: \/opt\/a\/envs\/ub\/bin\/python/],
   ]
   for (const [args, expected] of steps) assert.match(await textOf(command(w, args)), expected, args)
+})
+
+// ---------------------------------------------------------------- exact results and effects
+
+test('a green run lets the stop go with no block field, logs the run and keeps the report; the next stop passes on the receipt', async () => {
+  const w = await enabled()
+  assert.deepEqual(await stop(w), {})
+  assert.ok(w.logs.includes(`running the UB gates on ${w.root} (at most 10 min)`), w.logs.join('\n'))
+  assert.ok(w.logs.includes('UB gates PASS: receipt written for this work tree.'), w.logs.join('\n'))
+  assert.equal(w.files.get(w.paths.report).text, PASS)
+  assert.deepEqual(await stop(w), {})
+  assert.equal(w.adapterRuns, 1)
+})
+
+test('the receipt of a tree with nothing to gate names why: CLEAN or NO_PYTHON', async () => {
+  for (const [status, verdict] of [['', 'CLEAN'], [' M README.md\0', 'NO_PYTHON']]) {
+    const w = await enabled((x) => {
+      x.status = status
+    })
+    assert.deepEqual(await stop(w), {})
+    assert.equal(JSON.parse(w.files.get(w.paths.receipt).text).verdict, verdict)
+  }
+})
+
+test('stops that wait on a run of this session are never let through, however many, and status shows the run age in seconds', async () => {
+  const w = await enabled((x) => {
+    x.adapter = out(FAIL, 1)
+  })
+  const realNow = Date.now
+  let clock = 1000000
+  Date.now = () => clock
+  const release = holdAdapter(w)
+  try {
+    const first = stop(w)
+    await until(() => w.adapterRuns > 0)
+    for (let i = 0; i < 5; i++) assert.match(await blockOf(stop(w)), /already in progress/, `stop ${i}`)
+    clock += 7000
+    assert.match(await textOf(command(w, 'status')), /\ngate run: in progress for 7 s\n/)
+    release()
+    assert.match(await blockOf(first), /verdict FAIL/)
+  } finally {
+    release()
+    Date.now = realNow
+  }
+})
+
+test('a stop released by disable passes with no block field and logs why; the disable text is exact', async () => {
+  const w = await enabled((x) => {
+    x.adapter = out(FAIL, 1)
+  })
+  const release = holdAdapter(w)
+  const held = stop(w)
+  await until(() => w.adapterRuns > 0)
+  try {
+    assert.equal(await textOf(command(w, 'disable')), `ub-mode: OFF for ${w.root}. A gate run that held a stop was let go; its result is dropped.`)
+    assert.deepEqual(await held, {})
+  } finally {
+    release()
+  }
+  await until(() => !w.files.has(w.paths.lock))
+  assert.ok(w.logs.includes('ub-mode was turned off during the gate run; its result was dropped.'), w.logs.join('\n'))
+  const quiet = await enabled()
+  assert.equal(await textOf(command(quiet, 'disable')), `ub-mode: OFF for ${quiet.root}.`)
+})
+
+test('a red stop let through names the number of blocks it took', async () => {
+  const w = await enabled((x) => {
+    x.adapter = out(FAIL, 1)
+  })
+  for (let i = 0; i < 3; i++) assert.match(await blockOf(stop(w)), /FAIL/)
+  assert.deepEqual(await stop(w), {})
+  assert.ok(w.logs.some((l) => l.startsWith('stop let through after 3 blocks on an unchanged work tree')), w.logs.join('\n'))
+})
+
+test('an unchanged subagent passes with no block field, once: its start tree is then dropped', async () => {
+  const w = await enabled((x) => {
+    x.adapter = out(FAIL, 1)
+  })
+  await subagent(w, 'Start', 'b1')
+  assert.deepEqual(await subagent(w, 'Stop', 'b1'), {})
+  assert.match(await blockOf(subagent(w, 'Stop', 'b1')), /verdict FAIL/)
+})
+
+test('a subagent started while ub-mode was off is gated at its stop', async () => {
+  const w = world((x) => {
+    x.adapter = out(FAIL, 1)
+  })
+  await subagent(w, 'Start', 'c1')
+  await command(w, 'enable')
+  assert.match(await blockOf(subagent(w, 'Stop', 'c1')), /verdict FAIL/)
+})
+
+test('a stop reads the folder its event names, and an empty one as the session folder', async () => {
+  const w = await enabled((x) => {
+    x.adapter = out(FAIL, 1)
+  })
+  w.breakOp('session.cwd')
+  assert.match(await blockOf(stop(w)), /verdict FAIL/)
+  w.broken.clear()
+  assert.match(await blockOf(stop(w, { cwd: '' })), /nothing was rerun/)
+})
+
+test('a seal key from a key run that did not exit 0 is not used', async () => {
+  const w = world((x) => {
+    x.keyRun = () => out(KEY + '\n', 1)
+  })
+  assert.match(await textOf(command(w, 'enable')), /command failed \(error\)/)
+  assert.deepEqual([w.stateFiles().length, w.files.has(w.paths.key)], [0, false])
+})
+
+test('the snapshot seeds its temporary index from the real one only when git names it', async () => {
+  for (const named of [true, false]) {
+    const w = await enabled((x) => {
+      x.status = ''
+    })
+    if (!named) w.git['rev-parse --path-format=absolute'] = () => out('', 1)
+    const copies = []
+    w.breakOp('fs.copy', (src) => {
+      copies.push(src)
+      return false
+    })
+    await stop(w)
+    assert.deepEqual(copies, named ? [`${w.root}/.git/index`] : [], String(named))
+  }
+})
+
+test('unpushed commits are diffed from the boundary commit itself', async () => {
+  const w = await enabled((x) => {
+    Object.assign(x, { status: '', remotes: 'refs/remotes/origin/main', revList: 'h1\n-h0\n', adapter: out(FAIL, 1) })
+    x.git['diff --name-only -z --no-renames --diff-filter=d h0 '] = () => out('calc.py\0')
+  })
+  assert.match(await blockOf(stop(w)), /verdict FAIL/)
+  assert.match(w.adapterArgv.join(' '), /--changed calc\.py/)
+})
+
+test('a stop event with no payload is passed on', async () => {
+  assert.deepEqual(await fire(world(), 'classic.Stop', null), {})
+})
+
+test('the git guard: off or outside a repository allows git; only a Bash command that commits or pushes is read', async () => {
+  assert.deepEqual(await bash(world(), 'git commit -m x'), { result: 'ran' })
+  const outside = world((x) => {
+    x.git['rev-parse --show-toplevel'] = () => out('', 128)
+  })
+  assert.deepEqual(await bash(outside, 'git commit -m x'), { result: 'ran' })
+  const on = await enabled()
+  assert.deepEqual(await toolCall(on, { tool: 'Task', command: 'git commit -m x' }), { result: 'ran' })
+  // A Bash command with no commit or push makes no guard lookup at all.
+  const lookups = []
+  on.breakOp('session.cwd', (arg) => {
+    lookups.push(arg)
+    return false
+  })
+  assert.deepEqual(await bash(on, 'ls'), { result: 'ran' })
+  assert.equal(lookups.length, 0)
+  // A guard that fails refuses only a Bash command that commits or pushes.
+  on.breakOp('env.sync')
+  assert.deepEqual(await bash(on, 'ls'), { result: 'ran' })
+  assert.deepEqual(await toolCall(on, { tool: 'Task', command: 'git push' }), { result: 'ran' })
+})
+
+test('session start registers /ub-mode as an immediate command', async () => {
+  const w = world()
+  const seen = []
+  w.breakOp('command.register', (spec) => {
+    seen.push(spec)
+    return false
+  })
+  await fire(w, 'session.start', {})
+  const spec = { name: 'ub-mode', description: 'Owner switch for the automatic UB gates in this project', argumentHint: 'enable [tool folder] | disable | status', immediate: true }
+  assert.deepEqual(seen, [spec])
+})
+
+// Last on purpose: the module keeps the first HOME it reads for the rest of the session.
+test('the home spelling of the state folder is refused', async () => {
+  const w = world((x) => {
+    x.vars.HOME = DATA
+  })
+  assert.match(await denyOf(bash(w, 'cat ~/ub-mode/key')), /state folder/)
 })
