@@ -48,4 +48,5 @@ whose hashes are recorded in the plugin.
 - It never deletes or replaces a folder it did not make: a tool folder with
   other content is reported, and you move it away yourself.
 - It does not touch your project, your settings or any other plugin.
-- It does not turn the automatic check on: that is the `ub-mode` skill.
+- It does not turn the automatic check on: you do that with the `/ub-mode`
+  command (the `ub-mode-help` skill explains it).

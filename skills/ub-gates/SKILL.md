@@ -52,10 +52,11 @@ cd /tmp && PYTHONPATH="${CLAUDE_PLUGIN_ROOT}" python3 -m scripts.ub_gates.adapte
 
 ## Automatic check
 
-The `ub-mode` skill switches the automatic check on and off per project. While
-it is on, the plugin runs this check when a turn, a subagent or a task ends,
-and a red, missing or stale result blocks that end. It is off until the owner
-turns it on, and turning it off pauses it without removing anything.
+The `/ub-mode` command switches the automatic check on and off per project
+(the `ub-mode-help` skill explains it; only the person types it). While it is
+on, the plugin runs this check when a turn, a subagent or a task ends, and a
+red, missing or stale result blocks that end. It is off until the owner turns
+it on, and turning it off pauses it without removing anything.
 
 ## The gates
 

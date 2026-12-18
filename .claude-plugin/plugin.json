@@ -1,7 +1,9 @@
 {
   "name": "ub-mode-gates",
-  "version": "0.1.0",
-  "description": "Quality gates (crapper, dryer, mutator) an agent runs after every code change, shipped as the ub-gates skill. The gate tools are installed separately; nothing runs automatically.",
+  "version": "0.2.0",
+  "description": "Quality gates (crapper, dryer, mutator) an agent runs after every code change: the ub-gates skill, a pinned tool setup (ub-setup), and the ub-mode mod, an owner switch (/ub-mode, off by default) that runs the gates at every stop and refuses git commit and push without a receipt for the work tree.",
   "license": "MIT",
-  "repository": "https://github.com/sunmughan/ub-mode-gates"
+  "repository": "https://github.com/Emasoft/ub-mode-gates",
+  "homepage": "https://github.com/Emasoft/ub-mode-gates",
+  "author": { "name": "Sunmughan Swamy" }
 }

@@ -1,0 +1,4 @@
+{
+  "description": "ub-mode: owner-switched automatic UB gates at every stop, plus a guard on its state folder and on git commit and push",
+  "modules": ["./ub-mode.mjs"]
+}
