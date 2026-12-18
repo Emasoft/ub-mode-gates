@@ -51,7 +51,7 @@ mutator --max-workers 1 <changed paths>  # Gate 3: run them (exit 0 = all killed
 ### The rule
 
 - Run the gates after **every** change. Scope to the change with the
-  changed paths (or `--changed`, mutator always with `--max-workers 1`); run the full tree before a release or
+  changed paths (or `--changed`; every mutation run takes `--max-workers 1`, `--scan` does not); run the full tree before a release or
   a merge.
 - **Pass =** crapper worst score under 10, dryer no candidate ≥ 0.8,
   mutator exit 0.

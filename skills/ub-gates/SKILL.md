@@ -79,7 +79,7 @@ it on, and turning it off pauses it without removing anything.
 ## The rule
 
 - Run the gates after **every** change. Scope to the change with the changed
-  paths (or `--changed`, mutator always with `--max-workers 1`); run the full tree before a release or a merge.
+  paths (or `--changed`; every mutation run takes `--max-workers 1`, `--scan` does not); run the full tree before a release or a merge.
 - **Fail =** fix the code or the test, then rerun the failing gate from the
   top. A red gate is never shipped, never "fixed later", never silenced by
   excluding a file. If a gate cannot run, that is a blocker to report, not
