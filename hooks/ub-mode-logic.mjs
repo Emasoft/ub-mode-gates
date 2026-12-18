@@ -213,6 +213,17 @@ export function resolveDir(base, dir) {
   return `${trimSlash(base)}/${dir}`
 }
 
+/** { value } of a JSON text, or null when it does not parse. */
+function parseJson(text) {
+  try {
+    return { value: JSON.parse(text) }
+  } catch {
+    return null
+  }
+}
+
+const isRecord = (value) => Boolean(value) && typeof value === 'object'
+
 // ---------------------------------------------------------------- toggle state (sealed)
 
 function stateMessage(s) {
@@ -232,21 +243,27 @@ export function invalidState(reason) {
 /** Reads the toggle. No file means OFF (the default); a file that is not ours means ON with a reason. */
 export function readState(text, key, root) {
   if (text === null || text === undefined) return { status: 'absent', enabled: false, toolsRoot: null }
-  let s
-  try {
-    s = JSON.parse(text)
-  } catch {
-    return invalidState('the state file is not JSON')
-  }
-  const shapeOk =
-    s && typeof s === 'object' && s.v === STATE_VERSION && typeof s.enabled === 'boolean' && // ubs:ignore[javascript.ctcompare.unsafe_secret_compare] format version, not a secret
+  const parsed = parseJson(text)
+  if (!parsed) return invalidState('the state file is not JSON')
+  const s = parsed.value
+  const reason = stateProblem(s, key, root)
+  if (reason) return invalidState(reason)
+  return { status: 'valid', enabled: s.enabled, toolsRoot: s.toolsRoot, at: s.at }
+}
+
+/** Why a parsed state file cannot be trusted, or '' when its shape, folder and seal are good. */
+function stateProblem(s, key, root) {
+  if (!stateShapeOk(s)) return 'the state file has an unexpected shape'
+  if (s.root !== root) return 'the state file was written for another folder' // ubs:ignore[javascript.ctcompare.unsafe_secret_compare] folder path, not a secret
+  if (!isKey(key)) return 'the seal key is missing'
+  if (!sameText(s.mac, hmacHex(key, stateMessage(s)))) return 'the state seal does not match (not written by ub-mode)'
+  return ''
+}
+
+function stateShapeOk(s) {
+  return isRecord(s) && s.v === STATE_VERSION && typeof s.enabled === 'boolean' && // ubs:ignore[javascript.ctcompare.unsafe_secret_compare] format version, not a secret
     typeof s.root === 'string' && typeof s.at === 'string' && typeof s.mac === 'string' &&
     (s.toolsRoot === null || typeof s.toolsRoot === 'string')
-  if (!shapeOk) return invalidState('the state file has an unexpected shape')
-  if (s.root !== root) return invalidState('the state file was written for another folder') // ubs:ignore[javascript.ctcompare.unsafe_secret_compare] folder path, not a secret
-  if (!isKey(key)) return invalidState('the seal key is missing')
-  if (!sameText(s.mac, hmacHex(key, stateMessage(s)))) return invalidState('the state seal does not match (not written by ub-mode)')
-  return { status: 'valid', enabled: s.enabled, toolsRoot: s.toolsRoot, at: s.at }
 }
 
 // ---------------------------------------------------------------- receipts (sealed, bound to the tree)
@@ -263,18 +280,21 @@ export function sealReceipt({ root, base, tree, verdict, report, at }, key) {
 /** absent, invalid (with a reason; a forged or damaged file), or sealed (with the receipt). */
 export function parseReceipt(text, key) {
   if (text === null || text === undefined) return { status: 'absent' }
-  let r
-  try {
-    r = JSON.parse(text)
-  } catch {
-    return { status: 'invalid', reason: 'the receipt is not JSON' }
-  }
+  const parsed = parseJson(text)
+  if (!parsed) return { status: 'invalid', reason: 'the receipt is not JSON' }
+  const reason = receiptProblem(parsed.value, key)
+  if (reason) return { status: 'invalid', reason }
+  return { status: 'sealed', receipt: parsed.value }
+}
+
+/** Why a parsed receipt cannot be trusted, or '' when its shape and seal are good. */
+function receiptProblem(r, key) {
   const fields = ['root', 'base', 'tree', 'verdict', 'report', 'at', 'mac']
-  const shapeOk = r && typeof r === 'object' && r.v === RECEIPT_VERSION && fields.every((f) => typeof r[f] === 'string') // ubs:ignore[javascript.ctcompare.unsafe_secret_compare] format version, not a secret
-  if (!shapeOk || !RECEIPT_VERDICTS.includes(r.verdict)) return { status: 'invalid', reason: 'the receipt has an unexpected shape' }
-  if (!isKey(key)) return { status: 'invalid', reason: 'the seal key is missing' }
-  if (!sameText(r.mac, hmacHex(key, receiptMessage(r)))) return { status: 'invalid', reason: 'the receipt seal does not match (not written by ub-mode)' }
-  return { status: 'sealed', receipt: r }
+  const shapeOk = isRecord(r) && r.v === RECEIPT_VERSION && fields.every((f) => typeof r[f] === 'string') // ubs:ignore[javascript.ctcompare.unsafe_secret_compare] format version, not a secret
+  if (!shapeOk || !RECEIPT_VERDICTS.includes(r.verdict)) return 'the receipt has an unexpected shape'
+  if (!isKey(key)) return 'the seal key is missing'
+  if (!sameText(r.mac, hmacHex(key, receiptMessage(r)))) return 'the receipt seal does not match (not written by ub-mode)'
+  return ''
 }
 
 /** True when the receipt base must be checked with git merge-base --is-ancestor. */
@@ -363,39 +383,54 @@ function lastLine(text) {
 const list = (value) => (Array.isArray(value) ? value.map(String) : [])
 const num = (value) => (typeof value === 'number' ? value : 0)
 
+function g1Lines(file, info) {
+  if (!Array.isArray(info.functions)) return []
+  return info.functions
+    .filter((f) => f && f.status && f.status !== 'PASS')
+    .map((f) => `${file}: ${f.name}: complexity ${f.complexity}, covered ${f.covered}/${f.total}`)
+}
+
+function g2Lines(file, info) {
+  return Array.isArray(info.pairs) && info.pairs.length > 0 ? [`${file}: ${info.pairs.length} similar pair(s)`] : []
+}
+
+function g3Lines(file, info) {
+  return num(info.survived) > 0 || num(info.uncovered) > 0
+    ? [`${file}: survived ${num(info.survived)}, uncovered ${num(info.uncovered)}, killed ${num(info.killed)}`]
+    : []
+}
+
+const DETAIL_LINES = { g1: g1Lines, g2: g2Lines, g3: g3Lines }
+
 function detailLines(name, details) {
-  const files = details && typeof details === 'object' && details.files && typeof details.files === 'object' ? details.files : {}
-  const out = []
+  const files = isRecord(details) && isRecord(details.files) ? details.files : {}
+  let out = []
   for (const [file, info] of Object.entries(files)) {
-    if (!info || typeof info !== 'object') continue
-    if (name === 'g1' && Array.isArray(info.functions)) {
-      for (const f of info.functions) {
-        if (f && f.status && f.status !== 'PASS') out.push(`${file}: ${f.name}: complexity ${f.complexity}, covered ${f.covered}/${f.total}`)
-      }
-    }
-    if (name === 'g2' && Array.isArray(info.pairs) && info.pairs.length > 0) out.push(`${file}: ${info.pairs.length} similar pair(s)`)
-    if (name === 'g3' && (num(info.survived) > 0 || num(info.uncovered) > 0)) {
-      out.push(`${file}: survived ${num(info.survived)}, uncovered ${num(info.uncovered)}, killed ${num(info.killed)}`)
-    }
+    if (isRecord(info)) out = out.concat(DETAIL_LINES[name](file, info))
   }
   return out.slice(0, 8)
 }
 
 /** The lines a model needs to fix a red report: failing preflight reasons, then each gate that did not pass. */
 export function summarizeReport(report) {
-  const lines = []
-  const pre = report && typeof report.preflight === 'object' && report.preflight ? report.preflight : {}
-  if (pre.status && pre.status !== 'PASS') for (const r of list(pre.reasons).slice(0, 5)) lines.push(`preflight ${pre.status}: ${r}`)
+  let lines = preflightLines(report)
   const gates = report && typeof report.gates === 'object' && report.gates ? report.gates : {}
-  for (const name of ['g1', 'g2', 'g3']) {
-    const g = gates[name]
-    if (!g || typeof g !== 'object' || g.status === 'PASS' || g.status === 'NOT_APPLICABLE') continue
-    const reasons = list(g.reasons)
-    if (reasons.length === 0) lines.push(`${GATE_NAMES[name]} ${g.status}`)
-    for (const r of reasons.slice(0, 6)) lines.push(`${GATE_NAMES[name]} ${g.status}: ${r}`)
-    for (const d of detailLines(name, g.details)) lines.push(`  ${d}`)
-  }
+  for (const name of ['g1', 'g2', 'g3']) lines = lines.concat(gateLines(name, gates[name]))
   return lines.map((l) => (l.startsWith('  ') ? '  ' + clean(l) : clean(l)))
+}
+
+function preflightLines(report) {
+  const pre = report && typeof report.preflight === 'object' && report.preflight ? report.preflight : {}
+  if (!pre.status || pre.status === 'PASS') return []
+  return list(pre.reasons).slice(0, 5).map((r) => `preflight ${pre.status}: ${r}`)
+}
+
+function gateLines(name, g) {
+  if (!isRecord(g) || g.status === 'PASS' || g.status === 'NOT_APPLICABLE') return []
+  const reasons = list(g.reasons)
+  const head = reasons.length === 0 ? [`${GATE_NAMES[name]} ${g.status}`] : []
+  const why = reasons.slice(0, 6).map((r) => `${GATE_NAMES[name]} ${g.status}: ${r}`)
+  return head.concat(why, detailLines(name, g.details).map((d) => `  ${d}`))
 }
 
 /**
@@ -404,35 +439,38 @@ export function summarizeReport(report) {
  * datetime.UTC), a cut report or a mismatch is unavailable and never a pass.
  */
 export function interpretAdapter(run) {
-  const none = (line) => ({ kind: 'unavailable', verdict: 'UNAVAILABLE', lines: [line], digest: '' })
-  if (!run || typeof run.exitCode !== 'number') return none('the gate runner returned no result')
-  if (run.isStdoutTruncated) return none('the gate report was cut at 4 MiB')
-  let report
-  try {
-    report = JSON.parse(run.stdout)
-  } catch {
-    return none(`the gate runner exited ${run.exitCode} without a JSON report${lastLine(run.stderr)}`)
-  }
-  if (!report || typeof report !== 'object' || !STATUSES.includes(report.verdict)) return none('the gate report names no known verdict')
-  if (EXIT_OF[report.verdict] !== run.exitCode) return none(`the gate runner exit code ${run.exitCode} does not match its verdict ${report.verdict}`)
+  const got = adapterReport(run)
+  if (got.error !== undefined) return { kind: 'unavailable', verdict: 'UNAVAILABLE', lines: [got.error], digest: '' }
+  const report = got.report
   const kind = run.exitCode === 0 ? 'pass' : report.verdict === 'FAIL' ? 'fail' : 'incomplete'
   return { kind, verdict: report.verdict, lines: summarizeReport(report), digest: sha256Hex(run.stdout) }
+}
+
+/** { report } when the run left a parsed report whose verdict matches its exit code, else { error } with the reason. */
+function adapterReport(run) {
+  if (!run || typeof run.exitCode !== 'number') return { error: 'the gate runner returned no result' }
+  if (run.isStdoutTruncated) return { error: 'the gate report was cut at 4 MiB' }
+  const parsed = parseJson(run.stdout)
+  if (!parsed) return { error: `the gate runner exited ${run.exitCode} without a JSON report${lastLine(run.stderr)}` }
+  const report = parsed.value
+  if (!isRecord(report) || !STATUSES.includes(report.verdict)) return { error: 'the gate report names no known verdict' }
+  if (EXIT_OF[report.verdict] !== run.exitCode) return { error: `the gate runner exit code ${run.exitCode} does not match its verdict ${report.verdict}` }
+  return { report }
 }
 
 /** setup_tools --check: exit 0 with "ok": true is the proven tool folder; anything else is not. */
 export function interpretToolCheck(run) {
   if (!run || typeof run.exitCode !== 'number') return { ok: false, reasons: ['the tool check returned no result'] }
-  let data = null
-  try {
-    data = JSON.parse(run.stdout)
-  } catch {
-    data = null
-  }
+  const parsed = parseJson(run.stdout)
+  const data = parsed ? parsed.value : null
   if (run.exitCode === 0 && data && data.ok === true) return { ok: true, reasons: [] }
-  const reasons = data && Array.isArray(data.reasons) && data.reasons.length > 0
+  return { ok: false, reasons: toolCheckReasons(run, data).slice(0, 5).map(clean) }
+}
+
+function toolCheckReasons(run, data) {
+  return data && Array.isArray(data.reasons) && data.reasons.length > 0
     ? data.reasons.map(String)
     : [`the tool check exited ${run.exitCode}${lastLine(run.stderr)}`]
-  return { ok: false, reasons: reasons.slice(0, 5).map(clean) }
 }
 
 // ---------------------------------------------------------------- run lock
@@ -465,12 +503,23 @@ export function parseArgs(args) {
   const words = String(args || '').trim().split(/\s+/).filter(Boolean)
   const [verb, ...rest] = words
   if (!verb) return { action: 'status' }
-  if (verb === 'status' && rest.length === 0) return { action: 'status' }
-  if (verb === 'disable' && rest.length === 0) return { action: 'disable' }
-  if (verb === 'enable' && rest.length === 0) return { action: 'enable', toolsRoot: null }
-  if (verb === 'enable' && rest.length === 1 && rest[0].startsWith('/')) return { action: 'enable', toolsRoot: trimSlash(rest[0]) }
-  if (verb === 'enable') return { action: 'usage', error: 'the tool folder must be one absolute path with no spaces' }
+  const bare = rest.length === 0 ? bareAction(verb) : null
+  if (bare) return bare
+  if (verb === 'enable') return enableWithFolder(rest)
   return { action: 'usage', error: `unknown argument: ${clean(words.join(' '))}` }
+}
+
+/** The action of a verb typed with no argument, or null when the verb takes none that way. */
+function bareAction(verb) {
+  if (verb === 'status') return { action: 'status' }
+  if (verb === 'disable') return { action: 'disable' }
+  if (verb === 'enable') return { action: 'enable', toolsRoot: null }
+  return null
+}
+
+function enableWithFolder(rest) {
+  if (rest.length === 1 && rest[0].startsWith('/')) return { action: 'enable', toolsRoot: trimSlash(rest[0]) }
+  return { action: 'usage', error: 'the tool folder must be one absolute path with no spaces' }
 }
 
 /** Only the person's own Enter at the terminal turns the mode on or off; a -p host, another plugin or a relay cannot. */
@@ -490,48 +539,52 @@ const GIT_ARG_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--name
 
 /** Words of each simple command, quotes honoured. Best effort: shell parsing is not a security boundary. */
 export function shellSegments(command) {
-  const text = String(command)
-  const segments = [[]]
-  let token = null
-  let quote = null
-  const push = () => {
-    if (token !== null) segments[segments.length - 1].push(token)
-    token = null
+  const st = { text: String(command), i: 0, segments: [[]], token: null, quote: null }
+  for (; st.i < st.text.length; st.i++) {
+    if (st.quote) quotedChar(st, st.text[st.i])
+    else plainChar(st, st.text[st.i])
   }
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]
-    if (quote) {
-      if (ch === quote) quote = null
-      else if (ch === '\\' && quote === '"' && i + 1 < text.length) token += text[++i]
-      else token += ch
-      continue
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch
-      if (token === null) token = ''
-      continue
-    }
-    if (ch === '\\' && i + 1 < text.length) {
-      if (text[i + 1] === '\n') {
-        i++
-        continue
-      }
-      token = (token === null ? '' : token) + text[++i]
-      continue
-    }
-    if (SEPARATORS.has(ch)) {
-      push()
-      if (segments[segments.length - 1].length > 0) segments.push([])
-      continue
-    }
-    if (/\s/.test(ch)) {
-      push()
-      continue
-    }
-    token = (token === null ? '' : token) + ch
-  }
-  push()
-  return segments.filter((s) => s.length > 0)
+  pushWord(st)
+  return st.segments.filter((s) => s.length > 0)
+}
+
+function pushWord(st) {
+  if (st.token !== null) st.segments[st.segments.length - 1].push(st.token)
+  st.token = null
+}
+
+function appendChar(st, ch) {
+  st.token = (st.token === null ? '' : st.token) + ch
+}
+
+function quotedChar(st, ch) {
+  if (ch === st.quote) st.quote = null
+  else if (ch === '\\' && st.quote === '"' && st.i + 1 < st.text.length) st.token += st.text[++st.i]
+  else st.token += ch
+}
+
+function plainChar(st, ch) {
+  if (ch === "'" || ch === '"') openQuote(st, ch)
+  else if (ch === '\\' && st.i + 1 < st.text.length) escapedChar(st)
+  else if (SEPARATORS.has(ch)) endSegment(st)
+  else if (/\s/.test(ch)) pushWord(st)
+  else appendChar(st, ch)
+}
+
+function openQuote(st, ch) {
+  st.quote = ch
+  if (st.token === null) st.token = ''
+}
+
+/** A backslash outside quotes: a backslash-newline is dropped, any other character is taken as it is. */
+function escapedChar(st) {
+  st.i++
+  if (st.text[st.i] !== '\n') appendChar(st, st.text[st.i])
+}
+
+function endSegment(st) {
+  pushWord(st)
+  if (st.segments[st.segments.length - 1].length > 0) st.segments.push([])
 }
 
 const isGitName = (word) => word === 'git' || word.endsWith('/git')
@@ -545,29 +598,41 @@ function joinDir(prev, next) {
 export function gitCalls(command) {
   const calls = []
   for (const seg of shellSegments(command)) {
-    let i = 0
-    let wrapped = false
-    while (i < seg.length) {
-      const word = seg[i]
-      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) i++
-      else if (WRAPPERS.has(word)) {
-        wrapped = true
-        i++
-      } else if (wrapped && word.startsWith('-')) i++
-      else break
-    }
+    const i = commandStart(seg)
     if (i >= seg.length || !isGitName(seg[i])) continue
-    let dir = null
-    let j = i + 1
-    while (j < seg.length && seg[j].startsWith('-')) {
-      if (GIT_ARG_OPTIONS.has(seg[j])) {
-        if (seg[j] === '-C') dir = joinDir(dir, seg[j + 1] === undefined ? '' : seg[j + 1])
-        j += 2
-      } else j++
-    }
-    if (j < seg.length) calls.push({ sub: seg[j], dir })
+    const call = gitCallOf(seg, i)
+    if (call) calls.push(call)
   }
   return calls
+}
+
+/** Index of the command word of a simple command: assignments, wrappers and wrapper options are skipped. */
+function commandStart(seg) {
+  let i = 0
+  let wrapped = false
+  while (i < seg.length) {
+    const word = seg[i]
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) i++
+    else if (WRAPPERS.has(word)) {
+      wrapped = true
+      i++
+    } else if (wrapped && word.startsWith('-')) i++
+    else break
+  }
+  return i
+}
+
+/** The subcommand and -C folder of the git call named at seg[i], or null when no subcommand follows. */
+function gitCallOf(seg, i) {
+  let dir = null
+  let j = i + 1
+  while (j < seg.length && seg[j].startsWith('-')) {
+    if (GIT_ARG_OPTIONS.has(seg[j])) {
+      if (seg[j] === '-C') dir = joinDir(dir, seg[j + 1] === undefined ? '' : seg[j + 1])
+      j += 2
+    } else j++
+  }
+  return j < seg.length ? { sub: seg[j], dir } : null
 }
 
 export function guardedGitCalls(command) {
@@ -684,8 +749,7 @@ export function treeChangedMessage() {
 }
 
 export function failedHookMessage(error) {
-  const kind = error && typeof error === 'object' && typeof error.kind === 'string' ? error.kind : 'error'
-  return `ub-mode: the gate check itself failed (${kind}), so this stop is not verified. End your turn again to retry; if it keeps failing, tell the owner.`
+  return `ub-mode: the gate check itself failed (${errorKind(error)}), so this stop is not verified. End your turn again to retry; if it keeps failing, tell the owner.`
 }
 
 export function gitDenyMessage(sub, reason) {
@@ -693,8 +757,12 @@ export function gitDenyMessage(sub, reason) {
 }
 
 export function guardFailedMessage(error) {
-  const kind = error && typeof error === 'object' && typeof error.kind === 'string' ? error.kind : 'error'
-  return `ub-mode: the receipt check for this git command failed (${kind}), so it is refused. Try again; if it keeps failing, tell the owner.`
+  return `ub-mode: the receipt check for this git command failed (${errorKind(error)}), so it is refused. Try again; if it keeps failing, tell the owner.`
+}
+
+/** The kind a failed hook names, or 'error' when it names none. */
+function errorKind(error) {
+  return error && typeof error === 'object' && typeof error.kind === 'string' ? error.kind : 'error'
 }
 
 export const PROTECTED_DENY =
