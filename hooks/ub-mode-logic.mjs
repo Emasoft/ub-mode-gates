@@ -62,6 +62,15 @@ const K256 = [
 
 const rotr = (x, n) => (x >>> n) | (x << (32 - n))
 
+const blockWord = (bytes, j) => ((bytes[j] << 24) | (bytes[j + 1] << 16) | (bytes[j + 2] << 8) | bytes[j + 3]) >>> 0
+
+/** The message schedule word t (16 to 63) of SHA-256, from the words before it. */
+function scheduleWord(w, t) {
+  const s0 = rotr(w[t - 15], 7) ^ rotr(w[t - 15], 18) ^ (w[t - 15] >>> 3)
+  const s1 = rotr(w[t - 2], 17) ^ rotr(w[t - 2], 19) ^ (w[t - 2] >>> 10)
+  return (w[t - 16] + s0 + w[t - 7] + s1) >>> 0
+}
+
 /** UTF-8 bytes of a string; a lone surrogate becomes U+FFFD, as TextEncoder writes it. */
 export function utf8(text) {
   const out = []
@@ -82,24 +91,16 @@ export function sha256Bytes(input) {
   const bitLength = bytes.length * 8
   bytes.push(0x80)
   while (bytes.length % 64 !== 56) bytes.push(0)
-  const high = Math.floor(bitLength / 0x100000000)
   const low = bitLength >>> 0
-  bytes.push((high >>> 24) & 255, (high >>> 16) & 255, (high >>> 8) & 255, high & 255)
+  // The high word of the 64-bit length stays zero: nothing hashed here comes near 512 MiB.
+  bytes.push(0, 0, 0, 0)
   bytes.push((low >>> 24) & 255, (low >>> 16) & 255, (low >>> 8) & 255, low & 255)
   const h = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
-  const w = new Array(64).fill(0)
+  const w = new Array(64)
   for (let i = 0; i < bytes.length; i += 64) {
-    for (let t = 0; t < 16; t++) {
-      const j = i + t * 4
-      w[t] = ((bytes[j] << 24) | (bytes[j + 1] << 16) | (bytes[j + 2] << 8) | bytes[j + 3]) >>> 0
-    }
-    for (let t = 16; t < 64; t++) {
-      const s0 = rotr(w[t - 15], 7) ^ rotr(w[t - 15], 18) ^ (w[t - 15] >>> 3)
-      const s1 = rotr(w[t - 2], 17) ^ rotr(w[t - 2], 19) ^ (w[t - 2] >>> 10)
-      w[t] = (w[t - 16] + s0 + w[t - 7] + s1) >>> 0
-    }
     let [a, b, c, d, e, f, g, hh] = h
     for (let t = 0; t < 64; t++) {
+      w[t] = t < 16 ? blockWord(bytes, i + t * 4) : scheduleWord(w, t)
       const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)
       const ch = (e & f) ^ (~e & g)
       const t1 = (hh + S1 + ch + K256[t] + w[t]) >>> 0
@@ -160,9 +161,7 @@ export function sameText(a, b) {
   const x = String(a)
   const y = String(b)
   if (x.length !== y.length) return false
-  let diff = 0
-  for (let i = 0; i < x.length; i++) diff |= x.charCodeAt(i) ^ y.charCodeAt(i)
-  return diff === 0
+  return x.split('').reduce((diff, ch, i) => diff | (ch.charCodeAt(0) ^ y.charCodeAt(i)), 0) === 0
 }
 
 export function isKey(text) {
@@ -322,7 +321,7 @@ export function parsePorcelainZ(stdout) {
   const entries = String(stdout).split('\0')
   const paths = new Set()
   let i = 0
-  while (i < entries.length && entries[i]) {
+  while (entries[i]) {
     const status = entries[i].slice(0, 2)
     const path = entries[i].slice(3)
     i += status.includes('R') || status.includes('C') ? 2 : 1
@@ -584,7 +583,7 @@ function escapedChar(st) {
 
 function endSegment(st) {
   pushWord(st)
-  if (st.segments[st.segments.length - 1].length > 0) st.segments.push([])
+  st.segments.push([]) // shellSegments drops the empty ones
 }
 
 const isGitName = (word) => word === 'git' || word.endsWith('/git')

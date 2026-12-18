@@ -136,11 +136,10 @@ async function receiptState($, ctx, snap) {
   if (parsed.status === 'absent') return { current: false, label: 'none', reason: 'no receipt yet' }
   if (parsed.status === 'invalid') return { current: false, label: 'refused', reason: parsed.reason }
   const r = parsed.receipt
-  let ancestor = false
-  if (needsAncestorCheck(r, snap.head)) {
-    const res = await runGit($, ctx.root, ['merge-base', '--is-ancestor', r.base, snap.head]).catch(() => null)
-    ancestor = Boolean(res && res.exitCode === 0)
-  }
+  const res = needsAncestorCheck(r, snap.head)
+    ? await runGit($, ctx.root, ['merge-base', '--is-ancestor', r.base, snap.head]).catch(() => null)
+    : null
+  const ancestor = gitOk(res)
   const cur = receiptCurrent(r, { root: ctx.root, tree: snap.tree, head: snap.head, baseIsAncestor: ancestor })
   return { current: cur.current, label: cur.current ? 'current' : 'stale', reason: cur.reason, receipt: r }
 }
@@ -202,7 +201,7 @@ async function unpushedBases($, ctx) {
  * the gates never saw. With no usable receipt the range comes from unpushedBases. null = git could not say.
  */
 async function changedSinceReceipt($, ctx, snap, rec) {
-  if (rec.receipt && rec.label === 'stale') return changedSinceStale($, ctx, snap, rec.receipt)
+  if (rec.label === 'stale') return changedSinceStale($, ctx, snap, rec.receipt)
   // No usable receipt (none, refused or unreadable): gate what no remote has, see unpushedBases.
   if (!snap.head) return []
   const bases = await unpushedBases($, ctx)
@@ -296,7 +295,7 @@ async function gateRun($, ctx, snap, sinceReceipt) {
   const inFlight = running.get(id)
   if (inFlight) return { block: busyMessage(inFlight.startedAt, Date.now()), busy: true }
   const claim = await claimLock($, ctx)
-  if (!claim.ok) return { block: busyMessage(claim.info ? claim.info.startedAt : 0, Date.now()), busy: true }
+  if (!claim.ok) return { block: busyMessage(claim.info.startedAt, Date.now()), busy: true }
   return runAndDecide($, ctx, snap, tools, sinceReceipt)
 }
 
@@ -447,7 +446,7 @@ async function statusReport($, ctx) {
   const tools = await toolsRootOf($, ctx, ctx.state.status === 'valid' ? ctx.state.toolsRoot : null)
   const check = await checkTools($, tools)
   const snap = await snapshot($, ctx)
-  const receipt = snap ? await receiptState($, ctx, snap) : { current: false, label: 'unknown', reason: 'git could not fingerprint the work tree' }
+  const receipt = snap ? await receiptState($, ctx, snap) : { label: 'unknown', reason: 'git could not fingerprint the work tree' }
   const red = lastRed.get(ctx.paths.id)
   const inFlight = running.get(ctx.paths.id)
   return statusText({
