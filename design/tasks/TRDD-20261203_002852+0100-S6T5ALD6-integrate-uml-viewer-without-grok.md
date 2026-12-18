@@ -1,10 +1,10 @@
 ---
 trdd-id: S6T5ALD6
 title: Integrate UML Viewer without Grok
-column: dev
+column: blocked
 status: tasked
 created: 2026-12-03T00:28:52+0100
-updated: 2026-12-18T09:05:45+0100
+updated: 2026-12-18T09:55:32+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -15,6 +15,9 @@ mandated-by: user
 approved: true
 approval-judge: user
 approval-datetime: 2026-12-03T00:28:52+0100
+unblock-when: [decision: owner allows UML viewer windows for debugging]
+review-after: 2027-01-18
+pre-block-column: dev
 ---
 
 # Integrate UML Viewer without Grok
@@ -37,3 +40,5 @@ Pin and validate license boundary, IR, metrics joins, root and GUI prerequisites
 - 2026-12-13 PREREQUISITE CHECK (agent, read-only; no code built): the candidate repo unclebob/uml-viewer reports no license (GitHub license field empty; the card already says no top-level LICENSE at the pin), so its source cannot be redistributed in this plugin; java 23.0.1 is present but the Clojure CLI (clojure, clj) is not installed on this machine; the repo root holds .grok and a linux-install.sh, the paths the card forbids. No bounded safe GUI path has been shown to work, and no headless IR was produced, so by the card's own exit gate the four-tool acceptance stays blocked and the viewer is not part of the plugin. The README says so. Reopen only with a licensed viewer-only release or an owner-approved original adapter.
 - 2026-12-18 AGENT DECISION under the owner orders: build it rather than drop it. Verified at the pin ad6c36d9: no LICENSE (source not redistributed; fetched at run time into the plugin data folder); core/start! calls open-in-terminal! (Grok --yolo --trust) unless --restart, and --restart attaches to a companion, so neither upstream launch path is allowed. Plan: an original viewer-only launcher on the upstream sketch/document APIs, the Clojure CLI installed into the plugin data folder (no system install), a user-invoked ub-uml skill, and proof by screenshot plus no new tmux session or grok process.
 - 2026-12-18T09:05:45+0100 — column → dev by main-agent@ub-mode-gates.
+2026-12-18 attempt (agent): a worker wrote setup_uml.py and viewer_only.clj. Both screenshots show a blank grey window, so no diagram was proven. The worker relaunched the window repeatedly while debugging, which disturbed the owner; it was stopped and its viewer process killed. No skill, no test, code unreviewed. Set aside uncommitted in scripts_dev/uml-wip. By the exit gate the viewer is not shipped and four-tool acceptance stays blocked. Resume needs the owner to allow viewer windows on screen while debugging.
+- 2026-12-18T09:55:32+0100 — column → blocked by main-agent@ub-mode-gates.
