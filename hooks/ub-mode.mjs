@@ -6,14 +6,15 @@
 // hold for an agent that skips the gates, not a tamper-proof boundary: the owner, another terminal or a shell
 // form the parser misses are outside it. Every decision lives in ub-mode-logic.mjs; this file only makes the calls.
 import {
-  ACCEPT_VERB, CHECK_TIMEOUT_MS, GIT_TIMEOUT_MS, KEY_ARGV, KEY_TIMEOUT_MS, LATE_KEEP_MS, LOCK_TTL_MS, MAX_UNCHANGED_BLOCKS, PROTECTED_DENY, RUN_REMEDY, RUN_TIMEOUT_MS, TOGGLE_DENY,
+  ACCEPT_VERB, CHECK_TIMEOUT_MS, GIT_TIMEOUT_MS, KEY_ARGV, KEY_TIMEOUT_MS, LATE_KEEP_MS, LOCK_TTL_MS, MAX_UNCHANGED_BLOCKS, PROTECTED_DENY, RUN_REMEDY, RUN_TIMEOUT_MS, SUMS_TIMEOUT_MS, TOGGLE_DENY, WARNED_PROMPTS,
   acceptItems, acceptedPaths, acceptedText, adapterArgv, blockMessage, busyMessage, cachedMessage, canReadStatus, canToggle, changeKind,
   disableText, enableText, errText, failedHookMessage, gitDenyMessage, guardFailedMessage, guardText, guardedGitCalls, interpretAdapter,
-  interpretToolCheck, invalidState, isKey, isTestPath, isToggleToolCall, lateMessage, lockInfo, lockMessage, lockText, markedReport, mayBeFromPerson, mentionsProtected, needsAncestorCheck, nextBlocks,
+  interpretSums, interpretToolCheck, invalidState, isKey, isTestPath, isTimeout, isToggleToolCall, lateMessage, lockInfo, lockMessage, lockText, markedReport, mayBeFromPerson, mentionsProtected, needsAncestorCheck, nextBlocks,
   noPythonNote, notATestText, notRemovedText, parseArgs, parseNameZ, parsePorcelainZ, parseReceipt, parseRemovedZ, pickToolsRoot, projectPaths,
-  protectedNeedles, readAccepted, readState, receiptCurrent, refusedText, releaseNote, removedMessage, resolveDir, sealAccepted, sealReceipt,
-  sealState, statusText, toolCheckArgv, toolPython, treeChangedMessage, unavailableMessage, uniquePaths, usageText,
+  heldWarning, protectedNeedles, readAccepted, readState, receiptCurrent, refusedText, releaseNote, removedMessage, resolveDir, sealAccepted, sealReceipt,
+  sealState, statusText, sumsArgv, sumsFailed, toolCheckArgv, toolPython, treeChangedMessage, unavailableMessage, uniquePaths, usageText,
 } from './ub-mode-logic.mjs'
+import { RUNNER_SUMS } from './runner-sums.mjs'
 
 const SESSION_TAG = Math.random().toString(36).slice(2, 10)
 const RELEASE_TRIES = 3
@@ -25,10 +26,11 @@ const knownOn = new Map() // git root -> true when the last read or toggle left 
 const lastRed = new Map() // project id -> { tree, accepted, kind, verdict, lines, late?, at?, remedy? }: the last red run of this session
 const blocks = new Map() // project id -> Map(agent id, '' for the main agent -> { tree, counts per kind of block })
 const running = new Map() // project id -> { tree, startedAt, cancel }: a run this session is waiting on
-// agent id -> { root, tree, passed, refused }: its project and tree at its start (onSubagentStart says which one when it is
+// agent id -> { root, tree, passed, refused, warn }: its project and tree at its start (onSubagentStart says which one when it is
 // resumed), whether its last stop met the gates, and the texts of its blocked stops
 const subagents = new Map()
-const newSubagent = (root, tree) => ({ root, tree, passed: false, refused: new Set() })
+// warn: how many more prompts carry the warning that its work is not verified
+const newSubagent = (root, tree) => ({ root, tree, passed: false, refused: new Set(), warn: 0 })
 
 // ---------------------------------------------------------------- calls
 
@@ -169,7 +171,18 @@ async function toolsRootOf($, ctx, stateRoot) {
   return pickToolsRoot(stateRoot, envRoot, ctx.data)
 }
 
+/** Why before the tool check: that one starts a runner file too, so an edited one would judge itself. */
+async function checkRunner($) {
+  try {
+    return interpretSums(await $.process.run(sumsArgv($.plugin.root, RUNNER_SUMS), { timeoutMs: SUMS_TIMEOUT_MS }), RUNNER_SUMS)
+  } catch (err) {
+    return sumsFailed(errText(err), isTimeout(err))
+  }
+}
+
 async function checkTools($, tools) {
+  const runner = await checkRunner($)
+  if (!runner.ok) return runner
   try {
     const run = await $.process.run(toolCheckArgv(tools), { cwd: $.plugin.root, env: { PYTHONPATH: $.plugin.root }, timeoutMs: CHECK_TIMEOUT_MS })
     return interpretToolCheck(run)
@@ -368,6 +381,7 @@ async function gateRun($, ctx, snap, found) {
   const tools = await toolsRootOf($, ctx, ctx.state.status === 'valid' ? ctx.state.toolsRoot : null)
   const check = await checkTools($, tools)
   if (check.late) return { block: lateMessage(check.reasons) }
+  if (check.fix) return { block: unavailableMessage(check.reasons, `they ${check.fix}`) }
   if (!check.ok) return { block: unavailableMessage([`the tool folder ${tools} is not the proven one`, ...check.reasons]) }
   const inFlight = running.get(ctx.paths.id)
   if (inFlight) return { block: busyMessage(inFlight.startedAt, Date.now()), busy: true }
@@ -545,6 +559,7 @@ async function stopVerdict($, ctx, snap, hold) {
   subagents.set(hold.agentId, agent)
   const verdict = snap && snap.tree === agent.tree ? { pass: true, note: '' } : await treeVerdict($, ctx, snap)
   agent.passed = Boolean(verdict.pass) && agent.root === ctx.root // a pass in another project says nothing about its own
+  agent.warn = agent.passed ? 0 : WARNED_PROMPTS
   return verdict
 }
 
@@ -748,10 +763,16 @@ async function onCommandCatch($, e, next) {
   return { text: `ub-mode: the command failed (${kind}). Type /ub-mode status to see the state.` }
 }
 
-/** A prompt of a person: the main agent is told again why its tree is red. A task, a schedule or another session is no person. */
+/**
+ * A prompt of a person: the main agent is told again why its tree is red. A task, a schedule or another session is no person.
+ * Every prompt: a line beside it that names the subagents whose work no passed stop covers.
+ */
 async function onPrompt($, e, next) {
   if (mayBeFromPerson(e)) for (const agents of blocks.values()) agents.delete('')
-  return next(e)
+  const held = [...subagents].filter(([, agent]) => agent.warn > 0 && knownOn.get(agent.root))
+  if (held.length === 0) return next(e)
+  for (const [, agent] of held) agent.warn -= 1
+  return next({ ...e, context: [...(e.context || []), heldWarning(held.map(([id]) => id))] })
 }
 
 /**
@@ -801,7 +822,9 @@ async function bashGitDenial($, e) {
 async function onAgentReport($, e, next) {
   const result = await next(e)
   const agent = subagents.get(e.agentId)
-  if (!agent || typeof result.text !== 'string') return result
+  if (!agent) return result
+  if (!agent.passed) agent.warn = WARNED_PROMPTS // before the text is looked at: a report without one is no better known
+  if (typeof result.text !== 'string') return result
   return { ...result, text: markedReport(result.text, { passed: agent.passed, refused: agent.refused.has(String(e.text).trim()) }) }
 }
 

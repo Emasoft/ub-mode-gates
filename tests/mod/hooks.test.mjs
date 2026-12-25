@@ -10,6 +10,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { register } from '../../hooks/ub-mode.mjs'
 import { projectPaths, sealAccepted } from '../../hooks/ub-mode-logic.mjs'
+import { RUNNER_SUMS } from '../../hooks/runner-sums.mjs'
 
 const DATA = '/data'
 const KEY = 'ab'.repeat(32)
@@ -98,6 +99,9 @@ class World {
     this.revExit = 0
     this.git = {} // argv prefix (after `git -C <root>`) -> answer, ahead of the defaults
     this.keyRun = () => out(KEY + '\n')
+    this.sums = {} // file name -> answer of the hash call in place of the released sum
+    this.sumsRun = () => out(JSON.stringify({ ...RUNNER_SUMS, ...this.sums }))
+    this.started = [] // the runner modules that were started, in order
     this.toolRun = () => (this.toolsOk ? out('{"ok": true, "reasons": []}') : out('{"ok": false, "reasons": ["crapper is missing"]}', 1))
     this.vars = {}
     this.hookEnv = { CLAUDE_PLUGIN_DATA: DATA }
@@ -152,6 +156,8 @@ class World {
     if (argv[0] === 'git') return this.gitAnswer(argv.slice(3).join(' '))
     const all = argv.join(' ')
     if (all.includes('secrets.token_hex')) return this.keyRun()
+    if (all.includes('hashlib')) return this.sumsRun()
+    this.started.push(argv.find((word) => word.startsWith('scripts.ub_gates.')))
     if (all.includes('scripts.ub_gates.setup_tools')) return this.toolRun()
     if (all.includes('scripts.ub_gates.adapter')) return this.runAdapter(argv)
     return out('', 127)
@@ -1004,6 +1010,91 @@ test('a tool check that cannot run blocks the stop', async () => {
   assert.equal(w.adapterRuns, 0)
 })
 
+test('a runner file that is not the released one is named, and no runner file is started', async () => {
+  const w = await enabled((x) => {
+    x.sums = { 'scripts/ub_gates/gate1.py': 'ab'.repeat(32), 'scripts/ub_gates/lcov.py': 'FileNotFoundError' }
+  })
+  const block = await blockOf(stop(w))
+  assert.match(block, /- scripts\/ub_gates\/gate1\.py is not the released file\n- scripts\/ub_gates\/lcov\.py could not be read \(FileNotFoundError\)\n/)
+  assert.match(block, /tell the owner \(they update or reinstall the plugin\)/)
+  assert.match(await textOf(command(w, 'status')), /not checked, and no gate runs: scripts\/ub_gates\/gate1\.py is not the released file; .*; update or reinstall the plugin\)/)
+  assert.deepEqual([w.started, w.adapterRuns, w.receiptFiles().length], [[], 0, 0])
+  // The released file is back: the next stop checks again and runs the gates.
+  w.sums = {}
+  assert.deepEqual(await stop(w), {})
+  assert.deepEqual(w.started, ['scripts.ub_gates.setup_tools', 'scripts.ub_gates.adapter'])
+})
+
+test('a hash call that fails, answers wrongly or runs out of time blocks and starts no runner file', async () => {
+  const setups = [
+    [boom('no python'), /compared with the release: no python\n.*they check that python3 runs in a terminal/s],
+    [() => out('', 1), /compared with the release: python3 gave no full list\n/],
+    [() => out('not json'), /compared with the release: python3 gave no full list\n/],
+    [() => out('{}'), /compared with the release: python3 gave no full list\n.*they check that python3 runs/s],
+    [() => Promise.reject({ kind: 'timeout' }), /ran out of time.*sleep 100/s],
+    [boom('timed out after 20000 ms'), /ran out of time.*compared with the release: timed out after 20000 ms/s],
+  ]
+  for (const [sumsRun, expected] of setups) {
+    const w = await enabled((x) => {
+      x.sumsRun = sumsRun
+    })
+    assert.match(await blockOf(stop(w)), expected)
+    assert.deepEqual(w.started, [])
+  }
+})
+/** The context a prompt goes on with. */
+async function contextOf(w, e = {}) {
+  let sent
+  await fire(w, 'prompt.submit', { text: 'x', origin: { kind: 'peer' }, ...e }, (ev) => {
+    sent = ev
+    return {}
+  })
+  return sent.context
+}
+
+/** The module lives as long as the test file, so held subagents of earlier tests are still warned about: their prompts are used up. */
+async function warnedOut(w) {
+  for (let left = 10; left > 0; left--) {
+    if (!(await contextOf(w))) return
+  }
+  assert.fail('the warnings about earlier subagents never end')
+}
+test('three prompts after a held stop or an unverified report warn about the subagent, a passed stop ends it', async () => {
+  const w = await enabled((x) => {
+    x.adapter = out(FAIL, 1)
+  })
+  await warnedOut(w)
+  await subagent(w, 'Start', 'w1')
+  assert.equal(await contextOf(w), undefined) // nothing is known against it yet
+  w.tree = 't2'
+  await subagent(w, 'Stop', 'w1', { last_assistant_message: 'done' })
+  const [line, ...rest] = await contextOf(w)
+  assert.match(line, /^ub-mode: NOT VERIFIED: no passed gate result covers the work of subagent w1\. .*, also where another tool says that it passed: that is not the verdict of the gates\.$/)
+  assert.deepEqual(rest, [])
+  // Its report starts the count again, also when a later plugin answers it without a text.
+  assert.deepEqual(await fire(w, 'agent.report', { agentId: 'w1', status: 'completed', text: 'done' }, () => ({ text: undefined, review: 'x' })), { text: undefined, review: 'x' })
+  assert.deepEqual(await contextOf(w, { context: ['kept'] }), ['kept', line])
+  assert.deepEqual([await contextOf(w), await contextOf(w), await contextOf(w)], [[line], [line], undefined])
+  // Held again and then green: no warning is left.
+  await subagent(w, 'Stop', 'w1', { last_assistant_message: 'again' })
+  w.adapter = out(PASS)
+  w.tree = 't3'
+  assert.deepEqual(await subagent(w, 'Stop', 'w1', { last_assistant_message: 'fixed' }), {})
+  assert.equal(await contextOf(w), undefined)
+})
+
+test('one line names every subagent that is not verified, and none while the mode is OFF', async () => {
+  const w = await enabled((x) => {
+    x.adapter = out(FAIL, 1)
+  })
+  await warnedOut(w)
+  for (const id of ['v1', 'v2']) await subagent(w, 'Start', id)
+  w.tree = 't2'
+  for (const id of ['v1', 'v2']) await subagent(w, 'Stop', id, { last_assistant_message: 'done' })
+  assert.match((await contextOf(w))[0], /the work of subagent v1, v2\./)
+  await command(w, 'disable')
+  assert.equal(await contextOf(w), undefined)
+})
 test('a seal key that cannot be made or read fails the command and writes no state', async () => {
   const setups = [
     [(w) => (w.keyRun = () => out('', 1)), /command failed \(error\)/],

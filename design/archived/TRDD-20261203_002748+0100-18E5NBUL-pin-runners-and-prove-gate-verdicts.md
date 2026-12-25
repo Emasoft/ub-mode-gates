@@ -1,10 +1,10 @@
 ---
 trdd-id: 18E5NBUL
 title: Pin runners and prove gate verdicts
-column: dev
-status: tasked
+column: complete
+status: archived
 created: 2026-12-03T00:27:48+0100
-updated: 2026-12-25T02:47:26+0100
+updated: 2026-12-25T04:58:42+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -146,6 +146,7 @@ Fixtures: raw CRAP rounding to 10, failed coverage with low score, stale/forged 
 - 2026-12-23T01:50:43+0100 TOOLS OF THE HOOK SWEEP changed before the next sweep. mjs-gates.sh runs node with --test-timeout=10000 and --test-force-exit; mutator_recorded.py counts a run with only cancelled tests as unclear, not as a kill. PROVEN on small tests: with the time limit alone a hanging test is reported (fail 0, cancelled 1) but its process stays alive while a timer runs; with force-exit it ends after the limit, and a run that also fails a test shows fail 1. An endless loop still runs into the limit of the mutator. The survivor at ub-mode.mjs:380 is caught by the new check in tests/mod/hooks.test.mjs (shown on that one mutant, exit 1). On 238fd3a: 135 node tests, 29 kit tests, tsc and validate exit 0, dryer clean, complexity under 10 without coverage. OWED on the final hook commit: both hook sweeps, gate 1 with coverage, a live session.
 - 2026-12-23T01:57:29+0100 PREFLIGHT TIMEOUTS CLOSED. The five mutants (lines 130, 137, 356, 452, 583; at 452 both divisions were run) were run by hand with -x and a 10 minute limit on 0b19d7c: each run ended by itself with exit 1 and a named failing test in 3 to 9 s, the unmutated file passed first. Record selfgate/preflight-hand-20261223_014927+0100.jsonl, script scripts_dev/ub_gates/hand_mutants.py. So preflight.py has 133 of 133 mutants caught by a failing test, and its three gates are green on 0b19d7c; the file is unchanged since. CAUSE of the timeouts not proven: one full run of the mutant at 583 failed 37 tests in 10.6 s against 5.6 s unmutated, slower but far from the limit of 52 s, and it printed short failure reports, unlike the sweep.
 - 2026-12-23T02:58:38+0100 WHY THE HOOK SWEEPS WAIT. The two hook files are swept for this card, and TRDD-HAQ8AU6A changed them several times on 2026-12-23 (now bf4ff5f). They are swept when its live check is clean and the owner has answered its open question on unattended agents, because a stricter answer changes the hook and voids the sweeps. ORDER: live check, probe case mainhold, sweep of adapter.py (does not depend on the hooks), then the hook sweeps, gate 1 with coverage, the full Python suite. adapter.py and its test are unchanged since 0b19d7c.
+- 2026-12-25T04:58:42+0100 — COMPLETE by main-agent@ub-mode-gates. exit gate shown, released as 0.3.0 and installed.
 
 ## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-12-18
 
@@ -346,6 +347,7 @@ Fixtures: raw CRAP rounding to 10, failed coverage with low score, stale/forged 
 - 2026-12-25T02:09:28+0100 THE OWNER'S WORD FOR THE RELEASE, given in a dialog. Question: may I publish version 0.3.0 to the main branch of Emasoft/ub-mode-gates and then update the installed plugin. Answer, verbatim: "Remove details, then publish". So: first take the sentences about this machine and about other tools out of the cards and reports, then publish and update.
 - 2026-12-25T02:32:16+0100 DETAILS TAKEN OUT of four cards and one report (commit after 0e314bb): load and memory figures, set-up facts and names of other tools; results, reasons and the owner's words stay, and sentences that were public before stay as they are. NOW: release 0.3.0 by the steps of 2026-12-24 01:40. AFTER IT: the rows of the checklist marked installed version, TRDD-C5JBSYY1, then the cards are closed, then TRDD-TV5SXWG6.
 - 2026-12-25T02:47:24+0100 SECOND PASS: job and process ids are labels now (job-1 and so on, one label per job), folder paths of scratch copies are gone. The removal reworded about 200 lines of the log, so their wording is not the one of their time stamp; one tool name in a quoted question on TRDD-HAQ8AU6A is replaced and marked there. CHECKS of the release tree before this pass, 2026-12-25 02:41 to 02:43: gitleaks, node tests, plugin test, plugin validation and all 16 Python test files pass; this pass changes cards only.
+- 2026-12-25T02:51:34+0100 RELEASED: 0.3.0 is commit 3458ba8 on main of Emasoft/ub-mode-gates (one commit on 01deb65, no force; the server noted that a rule asks for a pull request and let the owner's account pass). It equals 07e0f1b of the work branch but for the one report left out on purpose. The checks ran on 831edb2, which differs from it in three cards only; gitleaks and the search for names were repeated on 3458ba8. INSTALLED: 0.3.0 at user scope, its files compared with the release, no difference. The bug scanner did not run on the release commit (its hook skips a linked worktree). NEXT: the rows of the checklist marked installed version and TRDD-C5JBSYY1, in one live session of the installed version.
 
 ## Predictions registered before any run
 
@@ -486,3 +488,14 @@ Fixtures: raw CRAP rounding to 10, failed coverage with low score, stale/forged 
 
 
 
+
+## Acceptance checklist
+
+- [x] Runners pinned at the three proven commits, dependencies and grammar locked by hash: test_preflight (pins, lock, RECORD checks); the installed 0.3.0 built its tool folder with /ub-setup and --check answered ok true.
+- [x] Gate 1 fixtures: CRAP near 10 decided with whole numbers and not the rounded text (lcov.crap_fails, test_lcov), failed coverage with a low score, stale and forged coverage (test_gate1, test_adapter).
+- [x] Gate 2 fixtures: a pair at exactly 0.8 with exit 0 fails, warnings and missing or partial scope are INCOMPLETE (test_gate2).
+- [x] Gate 3 fixtures: uncovered with exit 0 fails, skipped or failed baseline, files without sites, known kill and known survivor (test_gate3, test_adapter; live rows gates and shapes).
+- [x] Missing dependencies are INCOMPLETE before any tool runs (test_preflight), and a missing or edited tool folder is refused.
+- [x] A true green path: PASS of all three gates on changed code, live on the installed 0.3.0 on 2026-12-25 (session 7hwixtu3).
+- [x] Release code 15b4115: mutation sweeps settled with no survivor, all live rows as expected; plugin test, validate, both node test files and all 16 Python test files pass (831edb2).
+- [x] Released as 0.3.0 (3458ba8) after the owner's word of 2026-12-25; known limits are in the README and accepted by the owner, but for the quotes of a held subagent by another plugin, accepted on 2026-12-25 and due in the README with TRDD-TV5SXWG6.

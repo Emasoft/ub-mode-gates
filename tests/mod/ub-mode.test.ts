@@ -3,6 +3,7 @@
 // Nothing real runs: git, python3 and the file system are answered by the fake below, so no process,
 // file or socket is opened, and every held promise is released before its test returns.
 import { expect, test } from 'claude-code/testing'
+import { RUNNER_SUMS } from '../../hooks/runner-sums.mjs'
 
 const ROOT = '/work/project'
 const DATA = '/data'
@@ -73,6 +74,7 @@ class World {
       if (rest.startsWith('rev-list --boundary')) return out(this.revList, this.revExit)
     }
     if (all.includes('secrets.token_hex')) return out(KEY + '\n')
+    if (all.includes('hashlib')) return out(JSON.stringify(RUNNER_SUMS))
     if (all.includes('scripts.ub_gates.setup_tools')) {
       return this.toolsOk ? out('{"ok": true, "reasons": []}') : out('{"ok": false, "reasons": ["crapper is missing"]}', 1)
     }

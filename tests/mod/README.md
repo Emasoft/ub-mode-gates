@@ -10,6 +10,7 @@ From the repo root, one file at a time:
 ```bash
 node --test tests/mod/logic.test.mjs
 node --test tests/mod/hooks.test.mjs
+node --test tests/mod/runner-sums.test.mjs
 ```
 
 The decisions in `hooks/ub-mode-logic.mjs` (hashing and seals, receipts, the
@@ -18,6 +19,10 @@ guard, the messages). Plain Node 22 or later, no packages.
 
 `hooks.test.mjs` runs the wiring in `hooks/ub-mode.mjs` under Node against a
 hand-written fake of the mods API. Its first test must stay first in the file.
+
+`runner-sums.test.mjs` compares `hooks/runner-sums.mjs` with the files in
+`scripts/ub_gates/`. It fails when one of them was changed and the list was not;
+it prints both lists, so the new sums can be copied from there.
 
 ```bash
 claude plugin test
@@ -30,7 +35,8 @@ python. It runs every `*.test.ts` under the folder you run it in, so run it in
 a folder that holds only the plugin's shipped files (a checkout without
 `reports_dev/`, whose spike files also end in `.test.ts`).
 
-No test file opens a real file, process or socket, except the logic test's one
+No test file opens a real file, process or socket, except `runner-sums.test.mjs`
+(it reads the runner files and starts `python3 -I`) and the logic test's one
 synchronous read of the hooks module source.
 
 ## Limits, stated plainly

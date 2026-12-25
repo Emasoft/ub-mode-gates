@@ -1,0 +1,3 @@
+# The mod compares these files byte by byte with the list in hooks/runner-sums.mjs, so git must not change their line endings.
+scripts/ub_gates/*.py text eol=lf
+tools/lock/* text eol=lf

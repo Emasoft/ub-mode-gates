@@ -31,6 +31,31 @@ test('hmacHex matches node:crypto for a hex key, a short text key and a long tex
   assert.equal(L.hmacHex(long, 'm'), createHmac('sha256', long).update('m').digest('hex'))
 })
 
+test('interpretSums passes only the exact list, and names what differs', () => {
+  const sums = { 'a.py': KEY, 'b.py': OTHER_KEY }
+  const run = (found, exitCode = 0, stderr = '') => ({ exitCode, stdout: JSON.stringify(found), stderr })
+  assert.deepEqual(L.interpretSums(run(sums), sums), { ok: true, reasons: [] })
+  assert.deepEqual(L.interpretSums(run({ ...sums, 'c.py': KEY }), sums).ok, true)
+  assert.deepEqual(L.interpretSums(run({ 'a.py': OTHER_KEY, 'b.py': 'IsADirectoryError' }), sums), {
+    ok: false,
+    reasons: ['a.py is not the released file', 'b.py could not be read (IsADirectoryError)'],
+    fix: 'update or reinstall the plugin',
+  })
+  for (const bad of [null, run(sums, 1, 'x\nboom\n'), run(null), run({ 'a.py': KEY })]) {
+    const got = L.interpretSums(bad, sums)
+    assert.deepEqual([got.ok, got.late, got.fix], [false, false, 'check that python3 runs in a terminal'])
+  }
+  assert.deepEqual(L.interpretSums(run(sums, 1, 'x\nboom\n'), sums).reasons, ['the runner files could not be compared with the release: python3 gave no full list: boom'])
+})
+
+test('sumsArgv starts an isolated python with the plugin folder and every name of the list', () => {
+  const argv = L.sumsArgv('/plugin', { 'a.py': KEY, 'b/c.lock': KEY })
+  assert.deepEqual([argv.slice(0, 3), argv.slice(4)], [['python3', '-I', '-c'], ['/plugin', 'a.py', 'b/c.lock']])
+})
+test('isTimeout goes by the kind or the message', () => {
+  assert.deepEqual([null, new Error('no python'), { kind: 'error' }].map(L.isTimeout), [false, false, false])
+  assert.deepEqual([{ kind: 'timeout' }, new Error('timed out after 5 ms')].map(L.isTimeout), [true, true])
+})
 test('sameText and isKey', () => {
   assert.equal(L.sameText('abc', 'abc'), true)
   assert.equal(L.sameText('abc', 'abd'), false)
@@ -402,9 +427,15 @@ test('a program that hung counts as a time limit, however long its command is', 
   }
   // The first was seen in a live session on 2026-12-24, the second in a run with a git that hangs: longer than a line may be.
   const ps = "('ps', '-axww', '-o', 'command=')"
-  const hung = [`process snapshot failed: ${ps}: Command '${ps}' timed out after 60 seconds`, `project inventory failed: ${ls}: Command '${ls}' timed out after 60 seconds`]
-  for (const reason of hung) {
-    assert.match(block(reason), / failed: timed out after 60 seconds\nA time limit stopped a gate/, reason)
+  const full = ls.replace("'git'", "'/usr/local/my tools/git-2.50'")
+  const hung = [
+    [`process snapshot failed: ${ps}: Command '${ps}' timed out after 60 seconds`, 'ps'],
+    [`project inventory failed: ${ls}: Command '${ls}' timed out after 60 seconds`, 'git'],
+    [`project inventory failed: ${full}: Command '${full}' timed out after 60 seconds`, 'git-2.50'],
+  ]
+  for (const [reason, name] of hung) {
+    assert.match(block(reason), / failed: (\S+) timed out after 60 seconds\nA time limit stopped a gate/, reason)
+    assert.equal(block(reason).match(/ failed: (\S+) timed out/)[1], name)
     assert.doesNotMatch(block(reason), /Fix the code/, reason)
   }
   // A test of the project may print such words: its line stays whole and is a fault.

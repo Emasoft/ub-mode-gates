@@ -465,7 +465,13 @@ unverified and with no receipt, after 3 blocks of the same agent on an unchanged
 what starts the counts again is in the `ub-mode-help` skill); commit and
 push stay refused, and a task completion is never let through. The report of a
 subagent that no passed stop covers reaches the main agent with a line on top that
-says NOT VERIFIED (exceptions: limits section of the `ub-mode-help` skill). Side
+says NOT VERIFIED (exceptions: limits section of the `ub-mode-help` skill). Another
+plugin can still quote such a subagent to the main agent without that mark, so the next
+three prompts carry a warning that names it; the check cannot remove the quote, and a
+quote in the message of a stop hook comes with no warning beside it. Before a
+run the files of the runner and its lock files are compared with the checksums of the release: that catches a
+careless edit, not a deliberate one, no new file beside them, and nothing before
+`/ub-setup`. Side
 questions that Claude Code or a plugin puts to the model are not held, except in a
 session started with `--agent`. A missing tool
 folder, a missing runner or a failed run is reported as such and is never counted

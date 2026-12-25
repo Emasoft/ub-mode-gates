@@ -162,9 +162,13 @@ but the next stop gates every file changed since the last receipt. A push
 chained into that same command (edit, commit and push) goes out before any
 stop, so it is not covered.
 
-The gate runner is a set of Python files in the plugin folder, read again at every
-run, and nothing checks that they are unchanged: an agent that edits them changes
-the next verdict. The pinned tools are checked before each run; these files are not.
+The gate runner is a set of Python files in the plugin folder, read again at every run, and
+the check of the tool folder goes by the versions in its lock files.
+Before it starts one, the mod compares each with the checksums of the release and blocks
+when one differs, is missing or cannot be read; `enable` and `status` say so too. That
+catches a careless edit, not a deliberate one: the list lies in the same folder and can be
+edited as well. It also misses an edit between the check and the run, a new file beside
+the listed ones, and `/ub-setup`, which starts a runner file without this check.
 
 A red stop is not held forever: after 3 blocks of one agent on an unchanged tree, its stop or
 subagent stop is let through, marked unverified. No receipt is written, so
@@ -179,6 +183,13 @@ no text at all, and then there is nothing to put the line on. It is missing wher
 Code raises no report event (agents that a workflow script starts, teammates, remote
 agents, observers, runs with hooks off), for a subagent in a linked worktree where the
 mode is OFF, and when the main agent opens the transcript file of a subagent.
+
+Another plugin can tell the main agent about a held subagent as well. One that reviews
+subagents was seen to quote its texts, some under a heading that says "it passed", which
+meant that review and not the gates. The mod cannot mark or remove such text. The next
+three prompts after a held stop or an unverified report carry a line of its own that names
+the subagent and says that nothing about it is verified; a passed stop ends that. Text that
+another plugin puts into the message of a stop hook comes with no such line of its own.
 
 A turn that returns structured output (a JSON schema) can end although the gates block
 it: the hooks docs of Claude Code say so. The release notes of 2.1.354 say the same of a
@@ -202,15 +213,23 @@ starts OFF even when its main checkout is ON. A guard on Bash tool calls was
 reported to break worktree subagents (anthropics/claude-code issue 92533); in two
 live sessions with this mod such a subagent ran its Bash command and reported.
 
-Shown in live terminal sessions of Claude Code 2.1.354, last on 2026-12-24, in auto mode and
+Shown in live terminal sessions of Claude Code 2.1.354, last on 2026-12-25, in auto mode and
 accept-edits mode: a red stop held, repaired and released once; a red subagent held, let
 through after its blocks and marked, also after it was resumed, and a stopped one marked;
 a removed test file held until `accept-removed`; `git commit` refused without a receipt.
 In auto mode only: a refused report repaired and handed in again, or marked OLD TEXT; a
 task completion refused; a session that starts with the mode already ON; a check that ran
 out of time and was tried again; disable releasing a held stop; the Skill call of the agent
-refused; a subagent in a linked worktree not gated. `git push` refused without a receipt:
-2026-12-18. Not shown live: bypass permissions mode, the Desktop app and IDE extensions.
+refused; a subagent in a linked worktree not gated; `git push` refused without a receipt;
+other plugins before this one whose stop hooks failed, and one after it that failed or
+blocked; an edited runner file and an edited lock file named and refused, and the gates
+passing again with the released files back; the warning that names a held subagent, in the
+same notice as the quotes of another plugin.
+
+With the installed plugin (version 0.3.0) only these were shown: enable, status and
+disable; a red stop, commit, push and subagent held or refused; a pass of the gates; other
+plugins before it whose stop hooks failed. All other cases were shown with ub-mode loaded
+from a folder. Not shown live: bypass permissions mode, the Desktop app and IDE extensions.
 
 ## Troubleshooting
 
@@ -221,6 +240,9 @@ refused; a subagent in a linked worktree not gated. `git push` refused without a
   did not finish, "still running after 600000ms", the folder is not the cause: the
   machine was too busy or the project tests are too slow. The result is kept for that
   work tree; type `/ub-mode enable` and the next stop tries it again.
+- "is not the released file", or "could not be read", with a name in `scripts/ub_gates/` or `tools/lock/`: a
+  file of the plugin was changed or is gone, so no gate runs. Reinstall the plugin, or
+  update it when there is a newer version.
 - A block names "A time limit stopped a gate": the code was not judged. The result is kept
   for that work tree too; when the machine is calmer, type `/ub-mode enable`: the next stop
   then tries it again.

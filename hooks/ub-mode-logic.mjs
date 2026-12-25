@@ -427,6 +427,47 @@ export function parseRemovedZ(stdout) {
   return out
 }
 
+export const SUMS_TIMEOUT_MS = 20000
+// Why python3 and not $.fs.read: that gives text, and the sums are of the bytes. -I keeps it off the files it judges.
+const SUMS_SCRIPT = `import hashlib, json, sys
+def one(name):
+    try:
+        with open(sys.argv[1] + "/" + name, "rb") as file:
+            return hashlib.sha256(file.read()).hexdigest()
+    except OSError as err:
+        return type(err).__name__
+print(json.dumps({name: one(name) for name in sys.argv[2:]}))`
+
+export function sumsArgv(pluginRoot, sums) {
+  return ['python3', '-I', '-c', SUMS_SCRIPT, pluginRoot, ...Object.keys(sums)]
+}
+
+/** The answer of the hash call, or null when it is not a list with an answer for every name. */
+function readSums(run, names) {
+  if (!run || run.exitCode !== 0) return null
+  try {
+    const found = Object(JSON.parse(run.stdout))
+    return names.every((name) => typeof found[name] === 'string') ? found : null
+  } catch {
+    return null
+  }
+}
+
+/** The check of the runner files that could not run at all. fix: what the owner does about it, after "they" or at the start. */
+export function sumsFailed(reason, late = false) {
+  return { ok: false, late, reasons: [`the runner files could not be compared with the release: ${reason}`], fix: 'check that python3 runs in a terminal' }
+}
+
+/** { ok: true }, or why a runner file is not the released one: it differs, or it could not be read. */
+export function interpretSums(run, sums) {
+  const names = Object.keys(sums)
+  const found = readSums(run, names)
+  if (!found) return sumsFailed(`python3 gave no full list${lastLine(run && run.stderr)}`)
+  const reasons = names
+    .filter((name) => found[name] !== sums[name])
+    .map((name) => `${name} ${isKey(found[name]) ? 'is not the released file' : `could not be read (${clean(found[name])})`}`)
+  return reasons.length === 0 ? { ok: true, reasons } : { ok: false, reasons, fix: 'update or reinstall the plugin' }
+}
 export function toolCheckArgv(toolsRoot) {
   return ['python3', '-B', '-m', 'scripts.ub_gates.setup_tools', '--root', toolsRoot, '--check']
 }
@@ -435,6 +476,10 @@ export function errText(err) {
   return err && typeof err === 'object' && typeof err.message === 'string' ? err.message : String(err)
 }
 
+/** A call of the host that ran out of time: it says so by its kind or in its message. */
+export function isTimeout(err) {
+  return Boolean(err) && (err.kind === 'timeout' || /timed out/.test(errText(err)))
+}
 /** One line, control characters out, at most 400 characters. */
 export function clean(text) {
   // eslint-disable-next-line no-control-regex
@@ -486,9 +531,9 @@ export function summarizeReport(report) {
   return lines.map((l) => (l.startsWith('  ') ? '  ' + clean(l) : clean(l)))
 }
 
-/** A ps or git that hung: Python names the whole command twice before it says so, and a line is cut at 400 characters. */
+/** A ps or git that hung: Python names the whole command twice before it says so, and a line is cut at 400 characters. Its name stays. */
 function shortHang(reason) {
-  return reason.replace(/((?:process snapshot|project inventory) failed: ).*: Command '.*' (timed out after \d+ seconds)$/, '$1$2')
+  return reason.replace(/((?:process snapshot|project inventory) failed: )[([]'(?:[^']*\/)?([\w.-]+)'.*: Command '.*' (timed out after \d+ seconds)$/, '$1$2 $3')
 }
 
 function preflightLines(report) {
@@ -828,7 +873,7 @@ const NESTED_HINT =
 const KEEP_HINT = 'Do not edit the ub-mode state or receipt files and do not try to turn ub-mode off; only the owner can.'
 // The runner's own words for such a stop (adapter.py, gate3.py, and those of shortHang) right behind the status. What a
 // test of the project printed stands further back in a line, so 'timed out' there does not count.
-const STOPPED = / INCOMPLETE: (?:[\w ]+: )?(?:timed out after \d+ s;|baseline timed out:|(?:scan|sweep): timed out$|[\w ]+ failed \(exit -?\d+, timeout=True\)|(?:process snapshot|project inventory) failed: timed out after \d+ seconds$)/
+const STOPPED = / INCOMPLETE: (?:[\w ]+: )?(?:timed out after \d+ s;|baseline timed out:|(?:scan|sweep): timed out$|[\w ]+ failed \(exit -?\d+, timeout=True\)|(?:process snapshot|project inventory) failed: [\w.-]+ timed out after \d+ seconds$)/
 // git lists a repository inside the project as one path with a slash at its end, and the runner takes files only.
 const NESTED = / INCOMPLETE: (?:[\w ]+: )?changed path is not a regular file: .*\/$/
 
@@ -970,6 +1015,13 @@ export function releaseNote(count) {
 const UNVERIFIED = 'ub-mode: NOT VERIFIED. No passed gate result covers the work of this subagent, so treat its report as unchecked.'
 const OLD_TEXT = 'ub-mode: OLD TEXT. This subagent was blocked after it wrote this report and did not hand in a new one, so the report can miss what changed since.'
 
+/** How many prompts after a held stop or an unverified report carry the warning. Not one: the notice of another plugin can come later. */
+export const WARNED_PROMPTS = 3
+
+/** Why: another plugin can quote a held subagent to its parent with no mark, even under a heading that says it passed (seen live). */
+export function heldWarning(ids) {
+  return `ub-mode: NOT VERIFIED: no passed gate result covers the work of subagent ${ids.map(clean).join(', ')}. Treat every text of or about it as unchecked, also where another tool says that it passed: that is not the verdict of the gates.`
+}
 /** The text of a subagent's report as its parent gets it. passed: its last stop met the gates. refused: a stop with this text was blocked. */
 export function markedReport(text, { passed, refused }) {
   const lines = [...(passed ? [] : [UNVERIFIED]), ...(refused ? [OLD_TEXT] : [])]
@@ -988,6 +1040,7 @@ export function usageText(error) {
 
 export function toolLine(tools, check) {
   if (check.late) return `tool folder: ${tools} (not checked: ${check.reasons.join('; ')}; ask again when the machine is less busy)`
+  if (check.fix) return `tool folder: ${tools} (not checked, and no gate runs: ${check.reasons.join('; ')}; ${check.fix})`
   return check.ok ? `tool folder: ${tools} (proven)` : `tool folder: ${tools} (NOT proven: ${check.reasons.join('; ')}; build it with /ub-setup)`
 }
 
@@ -1016,7 +1069,7 @@ export function statusText({ root, state, tools, check, receipt, lastRed, runnin
     `gate runner interpreter: ${toolPython(tools)}`,
     `receipt: ${receipt.label}${receipt.reason ? ` (${receipt.reason})` : ''}${receipt.receipt ? `, ${receipt.receipt.verdict} at ${receipt.receipt.at}` : ''}`,
     `last run in this session: ${lastRed ? 'red for this work tree (the next stop blocks without rerunning)' : 'no red result for this work tree'}`,
-    `gate run: ${running === null ? 'none in this session' : `in progress for ${Math.round(running / 1000)} s`}`,
+    `gate run: ${running === null ? 'none running now' : `in progress for ${Math.round(running / 1000)} s`}`,
     `state folder: ${folder}`,
   ].join('\n')
 }

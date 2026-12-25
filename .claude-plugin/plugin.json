@@ -1,6 +1,6 @@
 {
   "name": "ub-mode-gates",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "engines": { "claude-code": ">=2.1.354" },
   "description": "Quality gates (crapper, dryer, mutator) an agent runs after every code change: the ub-gates skill, a pinned tool setup (ub-setup), and the ub-mode mod, an owner switch (/ub-mode, off by default) that runs the gates at every stop and refuses git commit and push without a receipt for the work tree.",
   "license": "MIT",

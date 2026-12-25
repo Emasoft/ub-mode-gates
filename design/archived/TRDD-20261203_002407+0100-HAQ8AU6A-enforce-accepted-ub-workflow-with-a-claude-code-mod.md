@@ -1,10 +1,10 @@
 ---
 trdd-id: HAQ8AU6A
 title: Enforce accepted UB workflow with a Claude Code mod
-column: dev
-status: tasked
+column: complete
+status: archived
 created: 2026-12-03T00:24:07+0100
-updated: 2026-12-24T16:43:27+0100
+updated: 2026-12-25T05:00:41+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -62,6 +62,7 @@ Fresh client session with no slash commands: edit source and add focused test; r
 - 2026-12-23T01:18:02+0100 CORRECTION of the line of 01:05: the gap is wider in auto mode. There the subagent calls SubagentHandback before it stops (TRDD-XGI4SIVN: the TUI probe of 2026-12-03 logged the call at 0046 and the first SubagentStop block at 0077; an allowed call delivers at once). The mod has no handler for that call, so a report can reach the parent before any gate ran, not only after three blocks. Outside auto mode the line of 01:05 stands. Written into skills/ub-mode/SKILL.md, limits section. A documented limit does not meet the goal of this card (a red check unable to advance worker handbacks): the deny of the call and the mark on a released report are work of THIS card, whatever the owner answers on TRDD-TV5SXWG6. OPEN LIST, from the BUILD TESTS line of the STATE block plus the build plan. A kit test exists, live proof still to be matched: task completion refused without a receipt; an unchanged subagent tree passes with no block; disable releases a held stop; a main or subagent stop whose gate never turns green is let go after three blocks. Not shown: green delivers once in bypass and in auto, also after a denied hand-in; the review mod on both sides of the chain; the RED verdict in auto mode; a subagent that returns inline as an Agent tool result; no text of a held subagent in the parent context with a second hook plugin loaded; a guard on every way to read the transcript of a held agent; the hold in a TUI with the main turn held while a subagent still runs; whether the host cap must be lifted (default 8, the 9th block in a row is overridden; the mod counts three blocks per kind, up to nine); a gate that runs for minutes; Desktop and IDE sessions.
 - 2026-12-23T03:03:14+0100 — column → dev. It is worked on now and does not wait for 18E5NBUL any more: the hook sweeps of 18E5NBUL wait for this card instead. 18E5NBUL stays in npt, so this card still cannot close before it. Cleared blocked-by (--clear-blocker override).
 - 2026-12-23T08:46:32+0100 USER by dialog: unattended main agent "Let through after 3 (Recommended)"; documented limits "Accept them (Recommended)".
+- 2026-12-25T05:00:41+0100 — COMPLETE by main-agent@ub-mode-gates. every row of the exit gate shown or accepted by the owner, released and installed as 0.3.0.
 
 ## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-12-03
 
@@ -126,3 +127,13 @@ Fresh client session with no slash commands: edit source and add focused test; r
 - 2026-12-23T18:15:05+0100 The order for both cards is the line WHERE THIS CARD STANDS on TRDD-18E5NBUL, the newest one of that name, not its last line. adapter.py needs its whole sweep again (one survivor, dead code, deleted).
 - 2026-12-24T10:04:11+0100 Both hook files and all runner files are swept and settled on the release code; node tests, plugin test and validation pass. The three live sessions run since about 10:03. State and order: the newest line WHERE THIS CARD STANDS on TRDD-18E5NBUL.
 - 2026-12-24T16:43:25+0100 CORRECTS the line of 10:04: its first sentence held for 163e19a only. The release code is 15b4115 now: adapter.py and both hook files changed after that commit, their sweeps on 15b4115 have not run yet, and the live sessions are done. State and order: the newest line WHERE THIS CARD STANDS on TRDD-18E5NBUL and what follows it.
+- 2026-12-25T04:50:51+0100 OWNER, ELEVENTH DIALOG, two questions. (1) Another plugin that reviews subagents quotes parts of a held subagent's text to the main agent without the mark, sometimes under its own heading 'it passed'; ub-mode cannot remove such text. Answer: "Add a warning line (Recommended)", described there as: accepted for 0.3.0; in the next version ub-mode adds its own line to the next prompt, beside the other text; the README explains the gap; not tried yet. It goes to TRDD-TV5SXWG6. (2) Is the session with a plugin after ub-mode, made with the released files loaded from a folder, enough to close the checklist row? Answer: "Yes, accept it (Recommended)". So every row of the exit gate list is closed.
+
+## Acceptance checklist
+
+- [x] Every row of the exit gate list (reports/ub-mode-gates/20261223_053417+0100-exit-gate-HAQ8AU6A.md, seventh version) is shown or accepted by the owner; none is open.
+- [x] /ub-mode enable, disable, status and accept-removed work for the owner only, live on the installed 0.3.0 except accept-removed (live on 0a23515 and a71abb3); the model cannot toggle it.
+- [x] Red blocks all four sinks (stop, task completion, commit and push, subagent) and green lets them go: live.
+- [x] The skills cover enable, disable, status, accept-removed, setup and the gates.
+- [x] Both hook files swept on the release code: 222 of 222 and 472 of 472 mutants caught, none survived.
+- [x] Released and installed as 0.3.0; the effects cards TRDD-18E5NBUL, TRDD-S6T5ALD6 and TRDD-C5JBSYY1 are closed.
