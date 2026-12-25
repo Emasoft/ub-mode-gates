@@ -4,6 +4,7 @@
 import hashlib
 import json
 import os
+import subprocess
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -243,7 +244,8 @@ def test_coverage_pairing_controls_sweep_digest(tmp_path, monkeypatch, swapped):
     crapper = [*prefix, "-m", "crapper", "--threshold", "10", *sources]
     helper = [*prefix, str(Path(adapter.__file__).with_name("toolside.py")), "functions", str(tmp_path), *sources]
     scan = [*prefix, "-m", "mutator", "--scan", *sources]
-    sweep = [*prefix, "-m", "mutator", "--mutate-all", "--use-existing-coverage", "--max-workers", "1", *sources]
+    sweep = [*prefix, "-m", "mutator", "--mutate-all", "--use-existing-coverage", "--max-workers", "1",
+             "--test-command", adapter._fresh_command(tmp_path, tmp_path), *sources]
     calls = []
 
     def run(_seal, command, *_args, **_kwargs):
@@ -337,13 +339,13 @@ def test_child_environment_suppresses_pytest_artifacts(tmp_path, monkeypatch):
     tools_root = tmp_path / "tools"
     root = tools_root.resolve()
     monkeypatch.setenv("UB_CHILD_ENV_MARKER", "parent-only")
-    env = adapter._environment(tools_root)
+    env = adapter._test_environment(tools_root, tmp_path)
     bin_dir = (root / adapter.preflight.TOOL_PYTHON).parent
-    grammar_home = root / adapter.preflight.GRAMMAR_DIR
+    home, temporary = env.pop("HOME"), env.pop("TMPDIR")
+    assert env.pop("XDG_CACHE_HOME") == home != temporary
+    assert [Path(place).parent for place in (home, temporary)] == [adapter._scratch(tmp_path)] * 2
     assert env == {
         "PATH": os.pathsep.join([str(bin_dir), *os.defpath.split(os.pathsep)]),
-        "HOME": str(grammar_home),
-        "XDG_CACHE_HOME": str(grammar_home),
         "PYTEST_ADDOPTS": "-p no:cacheprovider",
         "PYTHONDONTWRITEBYTECODE": "1",
     }
@@ -374,6 +376,186 @@ def test_child_environment_suppresses_pytest_artifacts(tmp_path, monkeypatch):
     assert result.returncode == 0, result.stdout + result.stderr
     assert after == before
 
+@pytest.mark.parametrize("name, text, installed, options", [
+    ("pytest.ini", "addopts = --cov=pkg --cov-report=html", ("pytest_cov",), " --no-cov"),
+    ("pyproject.toml", "addopts = [\"--strict\", \"-n\", \"auto\"]", ("xdist",), " -n0"),
+    ("setup.cfg", "addopts = -n2", ("xdist",), " -n0"),
+    ("tox.ini", "addopts = -n 4 --cov", ("pytest_cov", "xdist"), " --no-cov -n0"),
+    ("pytest.toml", "addopts = [\"--numprocesses=logical\"]", ("xdist",), " -n0"),
+    ("pytest.ini", "addopts = --cov=pkg -n 2", (), ""),
+    ("pytest.ini", "addopts = -q", ("pytest_cov", "xdist"), ""),
+    ("pytest.ini", "addopts = -p no:xdist -p no:cov", ("pytest_cov", "xdist"), ""),
+    ("pytest.ini", "addopts = --no-name 3 --covers", ("pytest_cov", "xdist"), ""),
+    ("notes.ini", "addopts = --cov=pkg -n 2", ("pytest_cov", "xdist"), ""),
+])
+@pytest.mark.parametrize("venv", [".venv", "venv"])
+def test_child_environment_switches_off_a_plugin_that_the_project_uses(tmp_path, venv, name, text, installed, options):
+    live = tmp_path / "live"
+    for package in installed:
+        (live / "lib/python3.13/site-packages" / package).mkdir(parents=True)
+        (live / "lib/python3.13/site-packages" / package / "__init__.py").write_text("", encoding="utf-8")
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    (folder / venv).symlink_to(live)
+    (folder / name).write_text(text, encoding="utf-8")
+    assert adapter._environment(tmp_path / "tools", folder)["PYTEST_ADDOPTS"] == f"-p no:cacheprovider{options}"
+
+
+def test_child_environment_imports_the_copy_and_not_the_editable_original(tmp_path):
+    import os
+    import subprocess
+    import sys
+    import venv
+
+    project, folder = tmp_path / "proj", tmp_path / "copy"
+    for place, value in ((project, "original"), (folder, "copy")):
+        (place / "src").mkdir(parents=True)
+        (place / "src" / "own_probe.py").write_text(f"VALUE = {value!r}\n", encoding="utf-8")
+    venv.create(project / ".venv", symlinks=True)
+    site = project / ".venv" / f"lib/python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+    (site / "own.pth").write_text(f"{project / 'src'}\n", encoding="utf-8")
+    (folder / ".venv").symlink_to(project / ".venv")
+
+    def imported(env, start=folder):
+        command = [str(folder / ".venv/bin/python"), "-c", "import own_probe; print(own_probe.VALUE)"]
+        return subprocess.run(command, cwd=start, env=env, capture_output=True, text=True, timeout=30, check=True).stdout.strip()
+
+    env = adapter._environment(tmp_path / "tools", folder)
+    assert env["PYTHONPATH"] == os.pathsep.join(["src", str(folder / "src")])
+    assert imported(env) == "copy"
+    # A program that a test starts from another folder must not fall back to the original code.
+    assert imported(env, tmp_path) == "copy"
+    assert imported({**env, "PYTHONPATH": ""}) == "original"
+
+def test_a_tool_gets_a_copy_of_the_grammar_as_its_home_and_the_tests_an_empty_one(tmp_path):
+    tools, folder = tmp_path / "tools", tmp_path / "copy"
+    grammar = tools / adapter.preflight.GRAMMAR_DIR / "Library/x.dylib"
+    grammar.parent.mkdir(parents=True)
+    grammar.write_text("grammar", encoding="utf-8")
+    first, second = (Path(adapter._environment(tools, folder)["HOME"]) for _ in range(2))
+    (first / "Library/x.dylib").write_text("changed by a test", encoding="utf-8")
+    (first / "app").mkdir()
+    assert (second / "Library/x.dylib").read_text(encoding="utf-8") == "grammar" and not (second / "app").exists()
+    assert grammar.read_text(encoding="utf-8") == "grammar"
+    assert not list(Path(adapter._test_environment(tools, folder)["HOME"]).iterdir())
+
+
+def test_the_test_command_of_mutator_survives_a_shell(tmp_path):
+    import shlex
+
+    folder = tmp_path / "my copy"
+    (folder / ".venv/bin").mkdir(parents=True)
+    (folder / ".venv/bin/python").write_text("", encoding="utf-8")
+    tools = tmp_path / "tool folder; $HOME"
+    assert shlex.split(adapter._fresh_command(tools, folder)) == [
+        str(tools.resolve() / adapter.preflight.TOOL_PYTHON), "-B", "-I", adapter.fresh.__file__,
+        str(folder), str(adapter._scratch(folder)), str(folder / ".venv/bin/python")]
+
+
+@pytest.mark.parametrize("status, files, found, expected", [
+    (verdict.PASS, {"x.py": (2, 0)}, 4, verdict.PASS),
+    (verdict.PASS, {"x.py": (2, 0)}, 3, verdict.INCOMPLETE),
+    (verdict.PASS, {"x.py": (2, 0)}, 5, verdict.INCOMPLETE),
+    (verdict.PASS, {"x.py": (2, 0), "y.py": (1, 0), "z.py": (0, 0)}, 6, verdict.PASS),
+    (verdict.PASS, {"x.py": (2, 0), "y.py": (1, 0), "z.py": (0, 0)}, 0, verdict.INCOMPLETE),
+    (verdict.FAIL, {"x.py": (1, 1)}, 0, verdict.FAIL),
+    (verdict.PASS, {"x.py": (0, 0)}, 0, verdict.PASS),
+    (verdict.NOT_APPLICABLE, {}, 0, verdict.NOT_APPLICABLE),
+])
+def test_a_pass_needs_every_test_run_from_tidy_folders(tmp_path, status, files, found, expected):
+    folder = tmp_path / "copy"
+    adapter._scratch(folder).mkdir()
+    (adapter._scratch(folder) / adapter.fresh.READY).write_text("ready\n" * found, encoding="utf-8")
+    details = {"files": {name: {"killed": killed, "survived": survived} for name, (killed, survived) in files.items()}}
+    result = adapter._require_fresh_runs(verdict.gate(status, ["as before"], details), folder)
+    assert (result["status"], result["details"], result["reasons"][0]) == (expected, details, "as before")
+    assert any(f"{found} of " in reason for reason in result["reasons"]) == (expected != status)
+
+
+def test_the_scratch_folder_is_private_new_and_removed_with_the_copy(tmp_path, monkeypatch):
+    root, folder = _production_root(tmp_path), tmp_path / "copy"
+    monkeypatch.setattr(adapter.workcopy, "make", lambda _parent: folder)
+    plan, limits = {"copy": ["x.py"], "removed": [], "reasons": []}, {"max_bytes": 1000}
+    adapter._fill_copy(root, plan, limits, {})
+    assert adapter._scratch(folder).stat().st_mode & 0o777 == 0o700
+    with pytest.raises(FileExistsError):
+        adapter._fill_copy(root, plan, limits, {})
+    report = {"kept": True}
+    assert adapter._released(report, folder) is report
+    assert not folder.exists() and not adapter._scratch(folder).exists()
+
+def test_read_only_leftovers_do_not_spoil_the_report(tmp_path):
+    folder = tmp_path / "copy"
+    for place in (folder, adapter._scratch(folder)):
+        (place / "left/deep").mkdir(parents=True)
+        (place / "left/deep").chmod(0)
+        (place / "left").chmod(0o500)
+    report = {"kept": True}
+    assert adapter._released(report, folder) is report
+    assert not folder.exists() and not adapter._scratch(folder).exists()
+
+
+def test_only_a_work_copy_that_stays_changes_the_verdict(tmp_path):
+    folder = tmp_path / "copy"
+    before = verdict.report({"status": verdict.PASS, "reasons": []},
+                            {name: adapter._gate(verdict.PASS, "fine") for name in ("g1", "g2", "g3")}, ["x.py"], [], {})
+    # The copy cannot be removed here because it is not there; the scratch folder has to go all the same.
+    adapter._scratch(folder).mkdir()
+    report = adapter._released(before, folder)
+    assert report["verdict"] == verdict.INCOMPLETE and "scratch_left" not in report
+    assert not adapter._scratch(folder).exists()
+    assert [reason for reason in report["gates"]["g1"]["reasons"] if "cleanup failed" in reason and str(folder) in reason]
+    # The gates have read all they need from the scratch folder, and a process that a test left running may still write there.
+    # A file in its place stands in for a folder that cannot be removed.
+    adapter._scratch(folder).write_text("", encoding="utf-8")
+    folder.mkdir()
+    report = adapter._released(before, folder)
+    assert {**report, "scratch_left": None} == {**before, "scratch_left": None}
+    assert str(adapter._scratch(folder)) in report["scratch_left"] and not folder.exists()
+
+
+def test_a_scratch_folder_that_was_never_made_is_not_named(tmp_path):
+    (tmp_path / "copy").mkdir()
+    report = {"verdict": verdict.PASS}
+    assert adapter._released(report, tmp_path / "copy") == report
+
+
+def test_a_process_that_names_the_scratch_folder_only_is_none_of_the_copy(tmp_path):
+    # A helper that a test left running, such as gpg-agent --homedir, names its folder in the process table.
+    folder = tmp_path / "ub-gates-x"
+    assert workcopy.leftovers(f"helper --home {adapter._scratch(folder)}/left/tmp-1\n", folder) == 0
+    assert workcopy.leftovers(f"python fresh.py {folder} {adapter._scratch(folder)}\n", folder) == 1
+    # Beside the copy, with the prefix that the README names for the folders of a stopped run.
+    assert adapter._scratch(folder).parent == folder.parent and adapter._scratch(folder).name.startswith(workcopy.PREFIX)
+
+
+def _refused_helper(folder, tools, limits):
+    folder.mkdir()
+    (folder / "x.py").write_text("x = 1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="stopped by the test"):
+        adapter._tool_result(folder, "functions", ["x.py"], tools, limits, None)
+
+
+@pytest.mark.parametrize("step, kind, launches", [
+    (lambda folder, tools, limits: adapter._collect_and_baseline(folder, ["x.py"], "python", {"collection": True, "baseline": True}, (tools, limits, None)), "tests in", 2),
+    (lambda folder, tools, limits: adapter._removal_gates(folder, "python", {"baseline": True}, (tools, limits, None), []), "tests in", 1),
+    (lambda folder, tools, limits: adapter._g3_scan(folder, ["x.py"], tools, limits, None), "copy", 1),
+    (_refused_helper, "copy", 1),
+])
+def test_every_other_launch_gets_the_environment_of_the_work_copy(tmp_path, monkeypatch, step, kind, launches):
+    seen = []
+
+    def sealed_run(_seal, _command, folder, env, *_args, **_kwargs):
+        seen.append((folder, env))
+        return None, "stopped by the test", None
+
+    monkeypatch.setattr(adapter, "_environment", lambda _tools, folder: {"copy": folder})
+    monkeypatch.setattr(adapter, "_test_environment", lambda _tools, folder: {"tests in": folder})
+    monkeypatch.setattr(adapter, "_sealed_run", sealed_run)
+    copy = tmp_path / "copy"
+    step(copy, tmp_path / "tools", {"seconds": 1})
+    assert seen == [(copy, {kind: copy})] * launches
+
 
 class _PassthroughSeal:
     """A Seal stand-in that reads bytes directly; these cases test decision logic.
@@ -390,6 +572,9 @@ class _PassthroughSeal:
         return None
 
     def before(self, *_args, **_kwargs):
+        return None
+
+    def drop_new(self, *_args):
         return None
 
     def read_bytes(self, name):
@@ -435,12 +620,33 @@ def test_sealed_run_source_mutation_then_timeout_result_latches(tmp_path, monkey
         return -9, "", True
 
     monkeypatch.setattr(adapter.workcopy, "run", mutate_then_timeout)
-    with pytest.raises(manifest.DriftError):
+    with pytest.raises(manifest.DriftError, match="^sealed manifest entry changed or missing: x.py$"):
         adapter._sealed_run(seal, ["runner"], folder, {}, 1, ["x.py"], ("out/result.txt",))
     # A timed-out result is evidence too, so the drift must replace it rather
     # than be reported in place of it.
     with pytest.raises(manifest.DriftError):
         seal.check()
+
+
+@pytest.mark.parametrize("outcome, reason", [
+    ((-9, "", True), "timed out after 7 s; left behind: undeclared manifest directory: target"),
+    ((1, "", False), "undeclared manifest directory: target"),
+    (OSError("no fork"), "undeclared manifest directory: target"),
+])
+def test_sealed_run_names_the_time_limit_before_what_the_stopped_tool_left(tmp_path, monkeypatch, outcome, reason):
+    # Seen in real runs: the block named only the half-written folder of a stopped sweep, never the limit.
+    folder, seal = _sealed_folder(tmp_path)
+
+    def leave_half(*_args):
+        (folder / "target").mkdir()
+        if isinstance(outcome, OSError):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(adapter.workcopy, "run", leave_half)
+    with pytest.raises(manifest.DriftError) as caught:
+        adapter._sealed_run(seal, ["runner"], folder, {}, 7, ["x.py"], ("target/result.txt",))
+    assert str(caught.value) == reason
 
 
 def test_sealed_run_clean_exact_producer_output_returns_result(tmp_path, monkeypatch):
@@ -461,6 +667,71 @@ def test_sealed_run_clean_exact_producer_output_returns_result(tmp_path, monkeyp
     with pytest.raises(manifest.DriftError):
         adapter._sealed_run(seal, ["runner"], folder, {}, 1, ["x.py"], ("out/result.txt",))
     assert len(launches) == 1
+
+@pytest.fixture(autouse=True)
+def _tool_folder_on_demand(monkeypatch):
+    """Most tests here call one step on its own, with neither the scratch folder nor a grammar folder on disk."""
+    places, copytree = adapter.fresh.places, adapter.shutil.copytree
+
+    def made(scratch):
+        scratch.mkdir(parents=True, exist_ok=True)
+        return places(scratch)
+
+    def copied(source, target, *rest, **options):
+        return copytree(source, target, *rest, **options) if os.path.exists(source) else target
+
+    monkeypatch.setattr(adapter.fresh, "places", made)
+    monkeypatch.setattr(adapter.shutil, "copytree", copied)
+
+
+def _messy_run(folder):
+    """A run whose tests leave a report, a cache folder and a file among the tool results."""
+    def run(*_args):
+        (folder / ".coverage").write_text("x", encoding="utf-8")
+        (folder / ".hypothesis").mkdir()
+        (folder / "out").mkdir(exist_ok=True)
+        (folder / "out/result.txt").write_text("ok\n", encoding="utf-8")
+        return 0, "done", False
+    return run
+
+
+def test_sealed_run_of_project_tests_drops_the_files_they_left(tmp_path, monkeypatch):
+    folder, seal = _sealed_folder(tmp_path)
+    monkeypatch.setattr(adapter.fresh, "KEEP", ("out",))
+    monkeypatch.setattr(adapter.workcopy, "run", _messy_run(folder))
+    result = adapter._sealed_run(seal, ["pytest"], folder, {}, 1, ["x.py"], ("out/result.txt",), runs_tests=True)
+    assert result == ((0, "done", False), None, False)
+    assert sorted(path.name for path in folder.iterdir()) == ["out", "x.py"]
+    assert seal.read_bytes("out/result.txt") == b"ok\n"
+
+
+def test_sealed_run_of_a_tool_still_refuses_a_new_file(tmp_path, monkeypatch):
+    folder, seal = _sealed_folder(tmp_path)
+    monkeypatch.setattr(adapter.workcopy, "run", _messy_run(folder))
+    with pytest.raises(manifest.DriftError, match="undeclared manifest entry: .coverage"):
+        adapter._sealed_run(seal, ["scan"], folder, {}, 1, ["x.py"], ("out/result.txt",))
+
+
+@pytest.mark.parametrize("step, expected", [
+    (lambda folder, tools, limits: adapter._collect(folder, ["x.py"], "python", {}, limits, None), True),
+    (lambda folder, tools, limits: adapter._baseline_run(folder, "python", {}, limits, ["x.py"], None), True),
+    (lambda folder, tools, limits: adapter._crapper_launch(folder, ["x.py"], tools, limits, None), True),
+    (lambda folder, tools, limits: adapter._g3_sweep(folder, ["x.py"], tools, limits, None, ("digest", (), None)), True),
+    (lambda folder, tools, limits: adapter._g3_scan(folder, ["x.py"], tools, limits, None), False),
+    (_refused_helper, False),
+])
+def test_only_a_launch_that_runs_project_tests_may_leave_files(tmp_path, monkeypatch, step, expected):
+    seen = []
+
+    def sealed_run(*_args, runs_tests=False, **_kwargs):
+        seen.append(runs_tests)
+        return None, "stopped by the test", None
+
+    monkeypatch.setattr(adapter, "_require_clean_storage", lambda *_args: None)
+    monkeypatch.setattr(adapter, "_require_coverage", lambda *_args: None)
+    monkeypatch.setattr(adapter, "_sealed_run", sealed_run)
+    step(tmp_path / "copy", tmp_path / "tools", {"seconds": 1, "max_workers": 1})
+    assert seen == [expected]
 
 
 def _production_root(tmp_path):
@@ -527,7 +798,7 @@ def test_run_late_drift_after_clean_collection_stops_baseline(tmp_path, monkeypa
     def process(command, folder, _env, _seconds):
         launches.append(command)
         if "--collect-only" in command:
-            (folder / "stray.txt").write_text("late drift\n", encoding="utf-8")
+            (folder / "x.py").write_text("late drift\n", encoding="utf-8")
             return 0, "x.py::test_x\n1 test collected\n", False
         return 0, "", False
 
@@ -546,7 +817,7 @@ def test_run_write_then_exception_makes_all_gates_incomplete(tmp_path, monkeypat
 
     def process(command, folder, _env, _seconds):
         launches.append(command)
-        (folder / "stray.txt").write_text("drift\n", encoding="utf-8")
+        (folder / "x.py").write_text("drift\n", encoding="utf-8")
         raise RuntimeError("runner exploded")
 
     report = _production_run(tmp_path, monkeypatch, process)
@@ -563,7 +834,7 @@ def test_run_write_then_timeout_makes_all_gates_incomplete(tmp_path, monkeypatch
 
     def process(command, folder, _env, _seconds):
         launches.append(command)
-        (folder / "stray.txt").write_text("drift\n", encoding="utf-8")
+        (folder / "x.py").write_text("drift\n", encoding="utf-8")
         return -9, "", True
 
     report = _production_run(tmp_path, monkeypatch, process)
@@ -691,7 +962,8 @@ def test_crapper_failure_stops_before_scan_or_sweep(tmp_path, monkeypatch, crapp
     crapper = [*prefix, "-m", "crapper", "--threshold", "10", *sources]
     helper = [*prefix, str(Path(adapter.__file__).with_name("toolside.py")), "functions", str(folder), *sources]
     scan = [*prefix, "-m", "mutator", "--scan", *sources]
-    sweep = [*prefix, "-m", "mutator", "--mutate-all", "--use-existing-coverage", "--max-workers", "1", *sources]
+    sweep = [*prefix, "-m", "mutator", "--mutate-all", "--use-existing-coverage", "--max-workers", "1",
+             "--test-command", adapter._fresh_command(tmp_path, folder), *sources]
     launches = []
 
     def run(command, _folder, _env, _seconds):
@@ -752,7 +1024,6 @@ def test_run_gates_reads_declared_mutation_evidence(tmp_path, monkeypatch, scena
     namespaces folding onto one path are refused before any launch.
     """
     import hashlib
-    from pathlib import Path
 
     folder = tmp_path / "copy"
     folder.mkdir()
@@ -771,7 +1042,8 @@ def test_run_gates_reads_declared_mutation_evidence(tmp_path, monkeypatch, scena
     python = str((tmp_path / "tools").resolve() / "envs/ub/bin/python")
     sources = ["x.py", "y.py"]
     scan = [python, "-B", "-I", "-m", "mutator", "--scan", *sources]
-    sweep = [python, "-B", "-I", "-m", "mutator", "--mutate-all", "--use-existing-coverage", "--max-workers", "1", *sources]
+    sweep = [python, "-B", "-I", "-m", "mutator", "--mutate-all", "--use-existing-coverage", "--max-workers", "1",
+             "--test-command", adapter._fresh_command(tmp_path / "tools", folder), *sources]
     limits = {"seconds": 1, "max_workers": 1}
     grants = {"crapper_coverage": True, "mutation_sweep": True}
     written = b"{:survivors [1]}\n"
@@ -919,13 +1191,15 @@ def test_g3_qualifies_kills_before_proving_a_verdict(tmp_path, monkeypatch, case
     monkeypatch.setattr(adapter, "_sealed_digest", lambda *_args: "fresh-digest")
     monkeypatch.setattr(adapter, "_sealed_run", run)
     monkeypatch.setattr(adapter, "_snapshots", lambda *_args: (snapshots, True))
+    # One baseline, one trial run and one mutant, as fresh.py counts them.
+    monkeypatch.setattr(adapter.fresh, "runs", lambda _scratch: 3)
     reuse = ("fresh-digest", {"x.py": [{"namespace": "pkg::module"}]})
     result = adapter._g3(folder, ["x.py"], tmp_path, {"seconds": 1, "max_workers": 1},
                          {"mutation_sweep": True}, verdict.PASS, reuse, None)
     assert launches == [
         adapter._tool_command(tmp_path, "mutator", "--scan", "x.py"),
         adapter._tool_command(tmp_path, "mutator", "--mutate-all", "--use-existing-coverage",
-                              "--max-workers", "1", "x.py"),
+                              "--max-workers", "1", "--test-command", adapter._fresh_command(tmp_path, folder), "x.py"),
     ]
     assert result["status"] == spec["status"]
     file_detail = result["details"]["files"]["x.py"]
@@ -1022,7 +1296,7 @@ def _e2e_shapes(tools, folder):
             "duplicates": [*helper, "duplicates", str(folder)],
             "scan": [*base, "-m", "mutator", "--scan", "x.py"],
             "sweep": [*base, "-m", "mutator", "--mutate-all", "--use-existing-coverage",
-                      "--max-workers", "1", "x.py"]}
+                      "--max-workers", "1", "--test-command", adapter._fresh_command(tools, folder), "x.py"]}
 
 
 def _e2e_run(shapes, fakes, launches, unexpected):
@@ -1131,6 +1405,8 @@ def test_main_end_to_end_failed_preflight_launches_nothing(tmp_path, monkeypatch
 ])
 def test_main_end_to_end_sweep_qualifies_kills(tmp_path, monkeypatch, capsys, stubbed, code, status, expected):
     monkeypatch.setattr(adapter, "gate3", _e2e_gate3(*stubbed))
+    # One baseline, one trial run and one mutant, as fresh.py counts them.
+    monkeypatch.setattr(adapter.fresh, "runs", lambda _scratch: 3)
     case = _main_case(tmp_path, monkeypatch, capsys, _e2e_fakes(), ("--allow-mutation-sweep",))
     _assert_e2e(case, code, (verdict.PASS, verdict.PASS, status))
     assert case.launches == [*_E2E_ORDER, "scan", "sweep"]
@@ -1141,26 +1417,193 @@ def test_main_end_to_end_sweep_qualifies_kills(tmp_path, monkeypatch, capsys, st
 
 def test_main_changed_from_git_unreadable_is_incomplete(tmp_path, monkeypatch, capsys):
     """T2: when git cannot list the changed files the run is INCOMPLETE, never an empty pass."""
-    monkeypatch.setattr(adapter.preflight, "changed_files", lambda _folder: None)
+    monkeypatch.setattr(adapter.preflight, "git_changes", lambda _folder: None)
     code = adapter.main(["--root", str(tmp_path), "--tools-root", str(tmp_path / "tools"), "--changed-from-git"])
     report = json.loads(capsys.readouterr().out)
-    assert report["verdict"] == verdict.INCOMPLETE
-    assert report["verdict"] == verdict.INCOMPLETE
+    assert (code, report["verdict"]) == (2, verdict.INCOMPLETE)
     assert "git could not list the changed files" in json.dumps(report)
+
+
+def test_main_changed_from_git_out_of_time_says_so(tmp_path, monkeypatch, capsys):
+    """The mod tries a time limit again after a pause; it knows one by this single preflight reason."""
+
+    def late(_folder):
+        raise adapter.preflight.TimeLimit("time limit: git did not finish in 60 s")
+
+    monkeypatch.setattr(adapter.preflight, "git_changes", late)
+    code = adapter.main(["--root", str(tmp_path), "--tools-root", str(tmp_path / "tools"), "--changed-from-git"])
+    report = json.loads(capsys.readouterr().out)
+    assert (code, report["verdict"]) == (2, verdict.INCOMPLETE)
+    assert report["preflight"]["reasons"] == ["time limit: git did not finish in 60 s"]
 
 
 def test_main_changed_from_git_adds_the_listed_files_to_the_given_ones(tmp_path, monkeypatch, capsys):
     seen = []
 
-    def fake_run(_root, changed, _tools, limits):
-        seen.append(changed)
+    def fake_run(_root, changed, _tools, limits, removals):
+        seen.append((changed, removals))
         return verdict.report({"status": verdict.INCOMPLETE, "reasons": ["stub"]}, adapter._incomplete("stub"), [], [], limits)
 
-    monkeypatch.setattr(adapter.preflight, "changed_files", lambda _folder: ["b.py", "c.py"])
+    monkeypatch.setattr(adapter.preflight, "git_changes", lambda _folder: (["b.py", "c.py"], ["old.py"]))
     monkeypatch.setattr(adapter, "run", fake_run)
-    adapter.main(["--root", str(tmp_path), "--tools-root", str(tmp_path), "--changed", "a.py", "--changed-from-git"])
+    base = ["--root", str(tmp_path), "--tools-root", str(tmp_path), "--changed", "a.py", "--removed", "gone.py",
+            "--accept-removed", "test_gone.py"]
+    adapter.main([*base, "--changed-from-git"])
+    adapter.main(base)
     capsys.readouterr()
-    assert seen == [["a.py", "b.py", "c.py"]]
+    assert seen == [(["a.py", "b.py", "c.py"], (["gone.py", "old.py"], ["test_gone.py"])),
+                    (["a.py"], (["gone.py"], ["test_gone.py"]))]
+
+
+def _removal_git(root, *args):
+    # The machine's own hooks and signing must not decide a throwaway repository's commit.
+    own = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "-C", str(root), *own, *args], check=True)
+
+
+def _removal_pytest(command, folder, _env, _seconds):
+    """What pytest answers in the project of _removal_repo: exit 5 with no tests, 2 without calc.py, 1 with test_bad.py."""
+    tests = sorted(path.name for path in Path(folder).glob("test_*.py"))
+    if "--collect-only" in command:
+        ids = "".join(f"{name}::test_x\n" for name in tests)
+        return 0, f"{ids}\n{len(tests)} test{'s' if len(tests) != 1 else ''} collected in 0.01s\n", False
+    if not tests:
+        return 5, "no tests ran", False
+    if not (Path(folder) / "calc.py").exists():
+        return 2, "ModuleNotFoundError: No module named 'calc'", False
+    return (1, "1 failed", False) if "test_bad.py" in tests else (0, "passed", False)
+
+
+def _removal_repo(tmp_path, monkeypatch):
+    """A committed project whose test_bad.py fails; the tool preflight, the interpreter and pytest are stubbed.
+
+    Every mutant of adapter.py runs this file, so pytest is played by _removal_pytest; tests/ub_gates/test_removals.py
+    runs the same cases that matter most with the real one.
+    """
+    root = tmp_path / "root"
+    root.mkdir()
+    files = {"calc.py": "def one():\n    return 2\n", "old.py": "X = 1\n",
+             "test_ok.py": "def test_ok():\n    assert True\n",
+             "test_bad.py": "import calc\n\n\ndef test_one():\n    assert calc.one() == 1\n"}
+    for name, text in files.items():
+        (root / name).write_text(text, encoding="utf-8")
+    for args in (["init", "-q"], ["add", *files], ["commit", "-qm", "start"]):
+        _removal_git(root, *args)
+    monkeypatch.setattr(adapter, "_preflight", lambda *_args: {"status": verdict.PASS, "reasons": []})
+    monkeypatch.setattr(adapter, "_observe", lambda _folder: ("", None))
+    monkeypatch.setattr(adapter.preflight, "project_interpreter", lambda _folder: "python")
+    monkeypatch.setattr(adapter.workcopy, "run", _removal_pytest)
+    return root
+
+
+def _drop(root, *names, commit=False):
+    for name in names:
+        (root / name).unlink()
+    if commit:
+        _removal_git(root, "commit", "-aqm", "drop")
+
+
+def _removal_run(root, capsys, *argv):
+    code = adapter.main(["--root", str(root), "--tools-root", str(root), "--changed-from-git",
+                         "--allow-project-python", "--allow-baseline", *argv])
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_removing_a_failing_test_is_never_a_pass_until_the_owner_accepts_it(tmp_path, monkeypatch, capsys):
+    """The defect of releases 0.2.0 to 0.2.4 (card 18E5NBUL): the failing test is gone and nothing notices."""
+    root = _removal_repo(tmp_path, monkeypatch)
+    _drop(root, "test_bad.py")
+    code, report = _removal_run(root, capsys)
+    assert (code, report["verdict"]) == (2, verdict.INCOMPLETE)
+    assert report["preflight"]["reasons"] == ["test_bad.py: test file removed, and the owner has not accepted that"]
+    assert (report["removed_sources"], report["removed_unaccepted"]) == (["test_bad.py"], ["test_bad.py"])
+
+    code, report = _removal_run(root, capsys, "--accept-removed", "test_bad.py")
+    assert (code, report["verdict"]) == (0, verdict.NOT_APPLICABLE)
+    assert (report["removed_sources"], report["removed_unaccepted"]) == (["test_bad.py"], [])
+    assert report["gates"]["g3"]["reasons"] == ["the project tests pass without the removed files"]
+
+
+def test_a_removed_test_is_refused_when_other_python_files_changed_too(tmp_path, monkeypatch, capsys):
+    root = _removal_repo(tmp_path, monkeypatch)
+    _drop(root, "test_bad.py")
+    (root / "calc.py").write_text("def one():\n    return 3\n", encoding="utf-8")
+    code, report = _removal_run(root, capsys)
+    assert (code, report["changed"], report["removed_unaccepted"]) == (2, ["calc.py"], ["test_bad.py"])
+
+
+def test_removed_code_that_breaks_the_tests_left_fails(tmp_path, monkeypatch, capsys):
+    root = _removal_repo(tmp_path, monkeypatch)
+    _drop(root, "calc.py")
+    code, report = _removal_run(root, capsys)
+    assert (code, report["verdict"], report["gates"]["g3"]["status"]) == (1, verdict.FAIL, verdict.FAIL)
+    assert "No module named 'calc'" in report["gates"]["g3"]["reasons"][0]
+
+
+def test_a_removed_source_beside_a_changed_file_of_another_language_is_incomplete(tmp_path, monkeypatch, capsys):
+    """The rule for a changed .py file holds for a removed one: the runner has no gates for the other language."""
+    root = _removal_repo(tmp_path, monkeypatch)
+    _drop(root, "test_bad.py", commit=True)
+    _drop(root, "old.py")
+    (root / "app.ts").write_text("export const a = 1\n", encoding="utf-8")
+    code, report = _removal_run(root, capsys, "--allow-collection")
+    assert (code, report["verdict"]) == (2, verdict.INCOMPLETE)
+    assert "unsupported changed source language: app.ts" in json.dumps(report)
+
+
+def test_removing_the_last_tests_needs_the_owner_and_then_passes(tmp_path, monkeypatch, capsys):
+    """pytest exits 5 when no test is left: with every removal accepted that is no failure."""
+    root = _removal_repo(tmp_path, monkeypatch)
+    _drop(root, "test_ok.py", "test_bad.py")
+    (root / "notes.md").write_text("no tests\n", encoding="utf-8")
+    code, report = _removal_run(root, capsys, "--accept-removed", "test_ok.py")
+    assert (code, report["removed_unaccepted"]) == (2, ["test_bad.py"])
+    code, report = _removal_run(root, capsys, "--accept-removed", "test_ok.py", "--accept-removed", "test_bad.py")
+    assert (code, report["verdict"]) == (0, verdict.NOT_APPLICABLE)
+    assert report["gates"]["g3"]["reasons"] == ["no tests are left; the owner accepted the test removal"]
+
+
+def test_a_removed_source_with_no_tests_to_check_it_is_incomplete(tmp_path, monkeypatch, capsys):
+    root = _removal_repo(tmp_path, monkeypatch)
+    _drop(root, "test_ok.py", "test_bad.py", commit=True)
+    _drop(root, "old.py")
+    code, report = _removal_run(root, capsys)
+    assert (code, report["gates"]["g3"]["reasons"]) == (2, ["the project has no tests to check the removal"])
+
+
+def test_adding_a_first_test_clears_the_block_on_removed_code(tmp_path, monkeypatch, capsys):
+    root = _removal_repo(tmp_path, monkeypatch)
+    _drop(root, "test_ok.py", "test_bad.py", commit=True)
+    _drop(root, "old.py")
+    (root / "test_new.py").write_text("import calc\n\n\ndef test_one():\n    assert calc.one() == 2\n", encoding="utf-8")
+    code, report = _removal_run(root, capsys, "--allow-collection", "--allow-crapper-coverage", "--allow-mutation-sweep")
+    assert (code, report["verdict"]) == (0, verdict.NOT_APPLICABLE)
+
+
+def test_a_committed_removal_is_judged_when_named_and_a_path_still_there_is_refused(tmp_path, monkeypatch, capsys):
+    root = _removal_repo(tmp_path, monkeypatch)
+    _drop(root, "test_bad.py", commit=True)
+    assert "changed path list is empty" in json.dumps(_removal_run(root, capsys)[1])
+    code, report = _removal_run(root, capsys, "--removed", "test_bad.py", "--removed", "notes.md")
+    assert (code, report["removed_unaccepted"]) == (2, ["test_bad.py"])
+    code, report = _removal_run(root, capsys, "--removed", "calc.py")
+    assert (code, report["preflight"]["reasons"]) == (2, ["calc.py: given as removed but still in the project"])
+
+
+def test_removals_need_the_baseline_grant(tmp_path, monkeypatch, capsys):
+    root = _removal_repo(tmp_path, monkeypatch)
+    _drop(root, "old.py")
+    code = adapter.main(["--root", str(root), "--tools-root", str(root), "--changed-from-git", "--allow-project-python"])
+    assert code == 2
+    assert "baseline grant is not exactly true" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("normalized, gone, expected", [
+    ([], ["a.py"], True), (["README.md"], ["a.py"], True), ([], [], False),
+    (["b.py"], ["a.py"], False), (["conftest.py"], ["a.py"], False), (["web/app.ts"], ["a.py"], False),
+])
+def test_only_removals_means_no_changed_source_or_test(normalized, gone, expected):
+    assert adapter._only_removals(normalized, gone) is expected
 
 
 def test_g3_input_gate_names_every_refused_test_like_path_and_passes_clean_ones():
@@ -1244,10 +1687,14 @@ def test_crap_fresh_needs_fresh_entries_and_fresh_coverage_or_a_run_with_no_data
 ])
 def test_crapper_launch_accepts_exit_zero_or_two_and_names_any_other_problem(
         tmp_path, monkeypatch, code, timed_out, issue, expected):
-    monkeypatch.setattr(adapter, "_sealed_run", lambda *_args, **_kwargs: ((code, "out", timed_out), issue, None))
+    def sealed_run(_seal, _command, folder, env, *_args, **_kwargs):
+        assert folder == tmp_path / "copy" and env == {"copy": folder}
+        return (code, "out", timed_out), issue, None
+
+    monkeypatch.setattr(adapter, "_sealed_run", sealed_run)
     monkeypatch.setattr(adapter, "_tool_command", lambda *_args: ["crapper"])
-    monkeypatch.setattr(adapter, "_environment", lambda _tools: {})
-    started, result, problem = adapter._crapper_launch(tmp_path, ["x.py"], tmp_path, {"seconds": 1}, None)
+    monkeypatch.setattr(adapter, "_environment", lambda _tools, folder: {"copy": folder})
+    started, result, problem = adapter._crapper_launch(tmp_path / "copy", ["x.py"], tmp_path / "tools", {"seconds": 1}, None)
     assert problem == expected
     assert started > 0 and result == (code, "out", timed_out)
 
@@ -1440,12 +1887,17 @@ def _sweep_stubs(monkeypatch, changed_answers, run_result=((0, "", False), None,
     monkeypatch.setattr(adapter, "_require_clean_storage", lambda *_args: None)
     monkeypatch.setattr(adapter, "_coverage_changed", lambda *_args: next(answers))
     monkeypatch.setattr(adapter, "_tool_command", lambda *_args: ["mutator"])
-    monkeypatch.setattr(adapter, "_environment", lambda _tools: {})
-    monkeypatch.setattr(adapter, "_sealed_run", lambda *_args, **_kwargs: run_result)
+    monkeypatch.setattr(adapter, "_environment", lambda _tools, folder: {"copy": folder})
+
+    def sealed_run(_seal, _command, folder, env, *_args, **_kwargs):
+        assert folder.name == "copy" and env == {"copy": folder}
+        return run_result
+
+    monkeypatch.setattr(adapter, "_sealed_run", sealed_run)
 
 
 def _sweep(tmp_path):
-    return adapter._g3_sweep(tmp_path, ["x.py"], tmp_path, {"max_workers": 1, "seconds": 1}, None,
+    return adapter._g3_sweep(tmp_path / "copy", ["x.py"], tmp_path / "tools", {"max_workers": 1, "seconds": 1}, None,
                              ("digest", (), (0, "", False)))
 
 

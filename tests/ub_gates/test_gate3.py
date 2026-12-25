@@ -298,7 +298,7 @@ def test_uncovered_is_fail_at_exit_zero_without_a_scan_mark():
     assert result["status"] == verdict.FAIL
     assert detail(result)["uncovered"] == 1
     has_reason(result, f"{FILE} [pkg.one/f]: 1 uncovered mutation(s); check coverage")
-    has_reason(result, "continuation lines")
+    has_reason(result, "it may import another copy of the code than the one checked here (how the project has to be installed: ub-gates skill)")
 
 
 @pytest.mark.parametrize("options,stamp", [({"clean": False}, STAMP), ({}, "bad")])

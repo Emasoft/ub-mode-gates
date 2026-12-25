@@ -9,7 +9,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { register } from '../../hooks/ub-mode.mjs'
-import { projectPaths } from '../../hooks/ub-mode-logic.mjs'
+import { projectPaths, sealAccepted } from '../../hooks/ub-mode-logic.mjs'
 
 const DATA = '/data'
 const KEY = 'ab'.repeat(32)
@@ -38,15 +38,27 @@ register((event, ...rest) => {
 })
 
 const DOWNSTREAM = { 'tool.call': { result: 'ran' } }
+const ANSWER = { 'tool.call': 'deny', 'command.run': 'text', 'agent.report': 'text' } // the field of a hook's own answer, block for the classic events
 
 /** Fires one hook as the host does: next() is the rest of the chain, and a throw goes to the .catch handler. */
 async function fire(w, event, e, downstream = () => DOWNSTREAM[event] || {}) {
-  const entry = hooks.get(event)
+  let passed
   const next = (ev) => {
     next.called = true
-    return downstream(ev)
+    passed = downstream(ev)
+    return passed
   }
   next.called = false
+  const result = await answer(w, hooks.get(event), e, next)
+  // A hook answers with a text in the field of its event, or lets the event go by returning what next() gave. Anything
+  // else, such as { block: undefined } or no result, would read as let through in the tests below.
+  const said = result ? result[ANSWER[event] || 'block'] : ''
+  const hasAnswered = typeof said === 'string' && said !== ''
+  assert.ok(hasAnswered || (next.called && result === passed), `${event} neither answered nor passed on: ${JSON.stringify(result)}`)
+  return result
+}
+
+async function answer(w, entry, e, next) {
   try {
     return await entry.main(w.$, e, next)
   } catch (err) {
@@ -79,6 +91,8 @@ class World {
     this.logs = []
     this.diff = ''
     this.diffExit = 0
+    this.removed = '' // git diff --raw -z output for the files a base has and the tree lacks
+    this.removedExit = 0
     this.remotes = ''
     this.revList = ''
     this.revExit = 0
@@ -125,6 +139,7 @@ class World {
       ['status', () => out(this.status)],
       ['merge-base --is-ancestor', () => out('', this.ancestor ? 0 : 1)],
       ['diff --name-only -z', () => out(this.diff, this.diffExit)],
+      ['diff --raw -z', () => out(this.removed, this.removedExit)],
       ['for-each-ref', () => out(this.remotes)],
       ['rev-list --boundary', () => out(this.revList, this.revExit)],
       ['hash-object', () => out('4b825dc\n')],
@@ -174,7 +189,7 @@ class World {
   stat(path) {
     const f = this.files.get(path)
     if (!f) throw new Error('ENOENT: no such file')
-    return { version: f.version, size: f.text.length, isFile: true, isDirectory: false, isLink: false }
+    return { kind: 'file', size: f.text.length, mtimeMs: 0, isLink: false, version: f.version }
   }
 
   dollar() {
@@ -229,6 +244,14 @@ const stop = (w, extra) => fire(w, 'classic.Stop', base(w, { hook_event_name: 'S
 const task = (w) => fire(w, 'classic.TaskCompleted', base(w, { hook_event_name: 'TaskCompleted', task_id: '1', task_subject: 'x' }))
 const subagent = (w, phase, id, extra) => fire(w, `classic.Subagent${phase}`, base(w, { hook_event_name: `Subagent${phase}`, agent_id: id, ...extra }))
 const toolCall = (w, e) => fire(w, 'tool.call', e)
+const MARK = 'ub-mode: NOT VERIFIED. No passed gate result covers the work of this subagent, so treat its report as unchecked.\n\n'
+const OLD = 'ub-mode: OLD TEXT. This subagent was blocked after it wrote this report and did not hand in a new one, so the report can miss what changed since.\n'
+/** The text a parent gets for the report of a subagent. The review of the host has to come through as it was. */
+async function reportOf(w, id, text = 'done') {
+  const { text: got, ...rest } = await fire(w, 'agent.report', { agentId: id, status: 'completed', text }, (e) => ({ text: e.text, review: 'cleared' }))
+  assert.deepEqual(rest, { review: 'cleared' })
+  return got
+}
 const bash = (w, cmd) => toolCall(w, { tool: 'Bash', command: cmd })
 const textOf = async (pending) => (await pending).text
 /** The named string field of a hook result, '' when it has none. */
@@ -276,6 +299,13 @@ test('the first snapshot of the session makes the tmp folder once, and the git g
   const later = await enabled()
   assert.match(await denyOf(bash(later, 'git commit -m x')), /git commit refused/)
   assert.equal(later.files.has(`${later.paths.tmp}/.keep`), false)
+  // A guard that breaks right after a toggle goes by the new state. Asked here, where no other project is ON: a broken
+  // guard cannot tell which project a command is about, so one that is ON anywhere is enough for it to refuse.
+  await command(later, 'disable')
+  await command(w, 'disable')
+  assert.deepEqual(await bash(w, 'git commit -m x'), { result: 'ran' })
+  await command(w, 'enable')
+  assert.match(await denyOf(bash(w, 'git commit -m x')), /receipt check for this git command failed/)
 })
 
 test('outside a git repository a stop passes and the command changes nothing', async () => {
@@ -322,6 +352,7 @@ test('enable, status and disable persist and are idempotent', async () => {
 test('a toggle that is not typed at the terminal is refused; bad input changes nothing', async () => {
   const w = world()
   for (const kind of ['sdk', 'plugin', 'unclassified']) assert.match(await textOf(command(w, 'enable', kind)), /refused/)
+  assert.match(await textOf(command(w, 'accept-removed test_a.py', 'sdk')), /accept-removed refused: only the person at this terminal can do that/)
   assert.match(await textOf(command(w, 'on')), /Nothing changed/)
   assert.match(await textOf(command(w, 'enable relative/path')), /Nothing changed/)
   assert.equal(w.stateFiles().length, 0)
@@ -530,6 +561,56 @@ test('a cached run that could not finish is not reported as a code problem', asy
   assert.equal(w.adapterRuns, 1)
 })
 
+const LATE = 'time limit: python did not finish in 60 s'
+const lateRun = (...reasons) => out(JSON.stringify({ ...JSON.parse(report('INCOMPLETE', PASSING)), preflight: { status: 'INCOMPLETE', reasons } }), 2)
+
+test('a preflight that ran out of time is no code problem and is run again after a pause', async () => {
+  const w = await enabled((x) => {
+    x.adapter = lateRun('preflight evidence failed: ' + LATE)
+  })
+  const realNow = Date.now
+  let clock = realNow()
+  Date.now = () => clock
+  try {
+    const first = await blockOf(stop(w))
+    assert.match(first, /ran out of time/)
+    assert.ok(first.includes('- ' + LATE))
+    assert.match(first, /`sleep 100`/)
+    assert.doesNotMatch(first, /Fix the code|ub-setup|nothing was rerun/)
+    clock += 99999
+    assert.match(await blockOf(stop(w)), /ran out of time[^]*less than 100 s ago; nothing was rerun/)
+    assert.equal(w.adapterRuns, 1)
+    assert.match(await textOf(command(w, 'status')), /last run in this session: red/)
+    clock += 1
+    assert.match(await textOf(command(w, 'status')), /last run in this session: no red result/)
+    w.adapter = out(PASS)
+    assert.equal(await blockOf(stop(w)), '')
+    assert.equal(w.adapterRuns, 2)
+  } finally {
+    Date.now = realNow
+  }
+})
+
+test('a time limit beside a real fault keeps the text and the keeping of that fault', async () => {
+  const w = await enabled((x) => {
+    x.adapter = lateRun('calc.py: does not parse with the project interpreter', LATE)
+  })
+  assert.match(await blockOf(stop(w)), /Fix the code/)
+})
+
+test('a tool check that ran out of time does not blame the tool folder and is asked again at the next stop', async () => {
+  const w = await enabled()
+  const quick = w.toolRun
+  w.toolRun = () => out(JSON.stringify({ ok: false, reasons: [LATE] }), 1)
+  const block = await blockOf(stop(w))
+  assert.match(block, /ran out of time/)
+  assert.doesNotMatch(block, /ub-setup|not the proven one/)
+  const status = await textOf(command(w, 'status'))
+  assert.match(status, /not checked: time limit/)
+  assert.doesNotMatch(status, /ub-setup/)
+  w.toolRun = quick
+  assert.equal(await blockOf(stop(w)), '')
+})
 test('a failed diff since the receipt blocks, runs nothing and leaves the old receipt as it was', async () => {
   const w = await enabled()
   assert.equal(await blockOf(stop(w)), '')
@@ -600,23 +681,58 @@ test('a stale receipt whose tree git no longer has is diffed from its base commi
   assert.match(w.adapterArgv.join(' '), /--changed calc\.py/)
 })
 
-test('an expired or unreadable lock is taken over; when the takeover fails the stop waits', async () => {
+test('an expired or garbage lock is taken over, and so is the place of one that has just gone', async () => {
   const expired = JSON.stringify({ owner: 'other', startedAt: 1, deadline: 2 })
-  const cases = [
-    ['expired', expired, () => undefined, false],
-    ['not JSON', 'garbage', () => undefined, false],
-    ['stat fails', expired, (w) => w.breakOp('fs.stat'), true],
-    ['the takeover loses', expired, (w) => w.breakOp('fs.remove', (p) => p === w.paths.lock), true],
-    ['write fails', expired, (w) => w.breakOp('fs.write', (p) => p === w.paths.lock), true],
-  ]
-  for (const [name, lock, setup, busy] of cases) {
+  const live = JSON.stringify({ owner: 'other', startedAt: Date.now(), deadline: Date.now() + 600000 })
+  const goes = (w) => w.breakOp('fs.read', (p) => {
+    if (p === w.paths.lock && w.adapterRuns === 0) w.files.delete(p)
+    return false
+  })
+  for (const [name, lock, setup] of [['expired', expired, () => undefined], ['garbage', 'garbage', () => undefined], ['just gone', live, goes]]) {
     const w = await enabled()
     w.put(w.paths.lock, lock)
     setup(w)
-    const got = await blockOf(stop(w))
-    assert.equal(/already in progress/.test(got), busy, `${name}: ${got}`)
-    assert.equal(w.adapterRuns, busy ? 0 : 1, name)
+    assert.equal(await blockOf(stop(w)), '', name)
+    assert.deepEqual([w.adapterRuns, w.files.has(w.paths.lock)], [1, false], name)
   }
+})
+
+test('a lock that is not live and cannot be replaced holds a stop three times, not for good', async () => {
+  const onLock = (w) => (p) => p === w.paths.lock
+  for (const [op, isThere] of [['fs.stat', true], ['fs.remove', true], ['fs.write', true], ['fs.write', false]]) {
+    const w = await enabled()
+    if (isThere) w.put(w.paths.lock, JSON.stringify({ owner: 'other', startedAt: 1, deadline: 2 }))
+    w.breakOp(op, onLock(w))
+    for (let i = 0; i < 3; i++) assert.match(await blockOf(stop(w)), /could not run[^]*the gate lock .* is unusable: .* could not be replaced/, op)
+    assert.equal(await blockOf(stop(w)), '', op)
+    assert.deepEqual([w.adapterRuns, w.receiptFiles().length], [0, 0], op)
+  }
+})
+
+test('the block for an unusable lock names the file and a remedy that fits, and a task completion stays blocked', async () => {
+  const w = await enabled((x) => x.breakOp('fs.write', (p) => p === x.paths.lock))
+  const got = await blockOf(stop(w))
+  assert.ok(got.includes(w.paths.lock))
+  const steps = ['make room on the disk', '/ub-mode disable', 'wait 11 minutes', 'remove that file', '/ub-mode enable', 'in /plugin', 'no commit or push in between']
+  const places = steps.map((step) => got.indexOf(step))
+  assert.deepEqual([places.includes(-1), places], [false, [...places].sort((a, b) => a - b)])
+  assert.doesNotMatch(got, /ub-setup/)
+  for (let i = 0; i < 5; i++) assert.match(await blockOf(task(w)), /is unusable/)
+  await command(w, 'disable')
+  assert.equal(await blockOf(task(w)), '')
+})
+
+// Why the remedy starts with the folder: the toggle state is written next to the lock.
+test('when the whole project folder cannot be written disable fails too, and repairing the folder is enough', async () => {
+  const w = await enabled()
+  w.put(w.paths.lock, JSON.stringify({ owner: 'other', startedAt: 1, deadline: 2 }))
+  w.breakOp('fs.write', (p) => p.startsWith(w.paths.dir))
+  assert.match(await blockOf(stop(w)), /is unusable/)
+  assert.match(await textOf(command(w, 'disable')), /command failed/)
+  assert.match(await textOf(command(w, 'status')), /mode: ON\n/)
+  w.broken.clear()
+  assert.equal(await blockOf(stop(w)), '')
+  assert.deepEqual([w.adapterRuns, w.receiptFiles().length], [1, 1])
 })
 
 test('a second stop during a run waits, and status shows the run and then the red result', async () => {
@@ -654,19 +770,184 @@ test('a run stopped while the mode stays ON blocks, and its lock goes when the r
   assert.equal(w.receiptFiles().length, 0)
 })
 
+/** A promise and its opener, to stop one call of the fake world until a test lets it go on. */
+function door() {
+  let open = () => undefined
+  const shut = new Promise((resolve) => {
+    open = resolve
+  })
+  return { shut, open: () => open() }
+}
+
+test('a stop that comes while a finished run is still being stored waits for it', async () => {
+  const { shut, open } = door()
+  let storing = false
+  const w = await enabled((x) => {
+    x.duringRun = () => {
+      x.duringRun = () => undefined // a wrongly repeated run must fail the count below, not hang here
+      x.git['write-tree'] = async () => {
+        x.git = {}
+        storing = true
+        await shut
+        return out('t1\n')
+      }
+    }
+  })
+  const first = stop(w)
+  await until(() => storing)
+  try {
+    assert.match(await blockOf(stop(w)), /already in progress/)
+  } finally {
+    open()
+  }
+  assert.equal(await blockOf(first), '')
+  assert.deepEqual([w.adapterRuns, w.files.has(w.paths.lock)], [1, false])
+})
+
+/** The block of a stop held before it asks for the lock, while another stop runs the gates and stores its result. */
+async function lateStop(adapter) {
+  const w = await enabled((x) => Object.assign(x, { adapter }))
+  const { shut, open } = door()
+  let waiting = false
+  const quick = w.toolRun
+  w.toolRun = async () => {
+    w.toolRun = quick
+    waiting = true
+    await shut
+    return quick()
+  }
+  const late = stop(w)
+  await until(() => waiting)
+  await stop(w)
+  open()
+  const block = await blockOf(late)
+  assert.deepEqual([w.adapterRuns, w.files.has(w.paths.lock)], [1, false])
+  return block
+}
+
+test('a stop that gets the lock after another run stored a receipt passes with no run', async () => {
+  assert.equal(await lateStop(out(PASS)), '')
+})
+
+test('a stop that gets the lock after another run stored a red result blocks with no run', async () => {
+  assert.match(await lateStop(out(FAIL, 1)), /nothing was rerun/)
+})
+
+test('a tree that changes during the tool check is told so before a run of minutes starts on it', async () => {
+  const w = await enabled()
+  w.toolRun = () => {
+    w.tree = 't9'
+    return out('{"ok": true, "reasons": []}')
+  }
+  assert.match(await blockOf(stop(w)), /changed before the gates were done/)
+  assert.equal(w.adapterRuns, 0)
+  assert.equal(w.files.has(w.paths.lock), false)
+  assert.equal(await blockOf(stop(w)), '')
+  assert.equal(w.adapterRuns, 1)
+})
+
+test('a tree git cannot read before or after the run is not called a changed one', async () => {
+  const lose = (w) => {
+    w.git['write-tree'] = () => out('', 1)
+  }
+  for (const [runs, setup] of [[0, (w) => (w.toolRun = () => (lose(w), out('{"ok": true, "reasons": []}')))], [1, (w) => (w.duringRun = () => lose(w))]]) {
+    const w = await enabled()
+    setup(w)
+    assert.match(await blockOf(stop(w)), /could not fingerprint/)
+    assert.deepEqual([w.adapterRuns, w.receiptFiles()], [runs, []])
+  }
+})
+
+test('the lock goes when the result cannot be stored', async () => {
+  const w = await enabled((x) => x.breakOp('fs.write', (p) => p === x.paths.receipt))
+  assert.match(await blockOf(stop(w)), /gate check itself failed \(error\)/)
+  assert.deepEqual([w.adapterRuns, w.files.has(w.paths.lock)], [1, false])
+})
+
+test('the lock of a session that took over is never removed, at whatever moment it comes', async () => {
+  const other = JSON.stringify({ owner: 'other', startedAt: Date.now(), deadline: Date.now() + 600000 })
+  const takeover = (w) => (p) => {
+    if (p === w.paths.lock && w.adapterRuns > 0) w.put(p, other)
+    return false
+  }
+  const moments = [
+    ['during the run', (w) => (w.duringRun = () => w.put(w.paths.lock, other))],
+    ['before the read', (w) => w.breakOp('fs.read', takeover(w))],
+    ['before the removal', (w) => w.breakOp('fs.remove', takeover(w))],
+  ]
+  for (const [name, setup] of moments) {
+    const w = await enabled(setup)
+    assert.equal(await blockOf(stop(w)), '', name)
+    assert.equal(w.files.get(w.paths.lock).text, other, name)
+    assert.equal(w.logs.filter((l) => /could not remove/.test(l)).length, 0, name)
+  }
+  // The same on the taking side: the expired lock is replaced after this stop has judged it.
+  const late = await enabled((w) => w.breakOp('fs.stat', (p) => {
+    if (p === w.paths.lock) w.put(p, other)
+    return false
+  }))
+  late.put(late.paths.lock, JSON.stringify({ owner: 'gone', startedAt: 1, deadline: 2 }))
+  assert.match(await blockOf(stop(late)), /already in progress/)
+  assert.deepEqual([late.adapterRuns, late.files.get(late.paths.lock).text], [0, other])
+})
+
+test('a lock that cannot be read is never taken over, and a stop is held three times for it, not for good', async () => {
+  const live = JSON.stringify({ owner: 'other', startedAt: Date.now(), deadline: Date.now() + 600000 })
+  const w = await enabled((x) => x.breakOp('fs.read', (p) => p === x.paths.lock))
+  w.put(w.paths.lock, live)
+  for (let i = 0; i < 3; i++) assert.match(await blockOf(stop(w)), /could not run[^]*the gate lock .* is unusable: it cannot be read: fs\.read failed/)
+  assert.equal(await blockOf(stop(w)), '')
+  assert.deepEqual([w.adapterRuns, w.receiptFiles().length, w.files.get(w.paths.lock).text], [0, 0, live])
+  assert.match(w.logs.at(-1), /NOT verified, no receipt/)
+})
+
+test('a removal of the lock that fails is tried three times, then the log says so', async () => {
+  for (const [failures, kept] of [[2, false], [3, true]]) {
+    for (const op of ['fs.stat', 'fs.read', 'fs.remove']) {
+      let left = failures
+      const w = await enabled((x) => x.breakOp(op, (p) => p === x.paths.lock && x.adapterRuns > 0 && left-- > 0))
+      assert.equal(await blockOf(stop(w)), '')
+      assert.equal(w.files.has(w.paths.lock), kept, `${op} ${failures}`)
+      assert.equal(w.logs.some((l) => /could not remove the gate lock .*at most 11 min/.test(l)), kept, `${op} ${failures}`)
+    }
+  }
+})
+
+test('disable during a run lets the stop go, and the lock stays until the run ends', async () => {
+  const w = await enabled()
+  const release = holdAdapter(w)
+  const held = stop(w)
+  await until(() => w.adapterRuns > 0)
+  try {
+    await command(w, 'disable')
+    assert.equal(await blockOf(held), '')
+    assert.equal(w.files.has(w.paths.lock), true)
+  } finally {
+    release()
+  }
+  await until(() => !w.files.has(w.paths.lock))
+  assert.deepEqual([w.files.has(w.paths.lock), w.receiptFiles().length], [false, 0])
+})
+
 test('a gate run that throws or ends on another tree writes no receipt', async () => {
   const w = await enabled((x) => {
     x.adapter = boom('spawn failed')
   })
-  assert.match(await blockOf(stop(w)), /did not finish: spawn failed/)
-  assert.match(await blockOf(stop(w)), /nothing was rerun/)
+  // The tool folder was proven right before, so /ub-setup is not the first thing to try, also when the result is kept.
+  const advice = /tell the owner \(after a time limit the machine was too busy or the project tests are too slow for 10 minutes, and typing \/ub-mode enable lets the next stop try this work tree again; otherwise they check the tool folder with \/ub-setup\)/
+  const first = await blockOf(stop(w))
+  assert.match(first, /did not finish: spawn failed/)
+  assert.match(first, advice)
+  const again = await blockOf(stop(w))
+  assert.match(again, /nothing was rerun/)
+  assert.match(again, advice)
   const moved = await enabled((x) => {
     x.duringRun = () => {
       x.tree = 't9'
     }
     x.breakOp('fs.write', (p) => p === x.paths.report)
   })
-  assert.match(await blockOf(stop(moved)), /changed while the gates ran/)
+  assert.match(await blockOf(stop(moved)), /changed before the gates were done/)
   assert.equal(moved.receiptFiles().length + w.receiptFiles().length, 0)
 })
 
@@ -861,13 +1142,257 @@ test('a red stop let through names the number of blocks it took', async () => {
   assert.ok(w.logs.some((l) => l.startsWith('stop let through after 3 blocks on an unchanged work tree')), w.logs.join('\n'))
 })
 
-test('an unchanged subagent passes with no block field, once: its start tree is then dropped', async () => {
+test('an unchanged subagent passes with no block field at every stop, until the tree changes', async () => {
   const w = await enabled((x) => {
     x.adapter = out(FAIL, 1)
   })
   await subagent(w, 'Start', 'b1')
   assert.deepEqual(await subagent(w, 'Stop', 'b1'), {})
+  // A subagent whose hand-in was refused stops twice (seen live on 2.1.354): the second stop is no less unchanged.
+  assert.deepEqual(await subagent(w, 'Stop', 'b1'), {})
+  assert.equal(w.adapterRuns, 0)
+  w.tree = 't2'
   assert.match(await blockOf(subagent(w, 'Stop', 'b1')), /verdict FAIL/)
+})
+
+test('the report of a subagent is marked until a stop of it has passed', async () => {
+  const w = await enabled((x) => {
+    x.adapter = out(FAIL, 1)
+  })
+  await subagent(w, 'Start', 'r1')
+  assert.equal(await reportOf(w, 'r1'), MARK + 'done') // failed or stopped by the user: no stop has run
+  w.tree = 't2'
+  for (let i = 0; i < 3; i++) assert.match(await blockOf(subagent(w, 'Stop', 'r1')), /FAIL/)
+  assert.equal(await reportOf(w, 'r1'), MARK + 'done') // the host ends the hold by itself after its own cap
+  assert.equal(await blockOf(subagent(w, 'Stop', 'r1')), '')
+  assert.equal(await reportOf(w, 'r1', ''), MARK) // let through red
+  Object.assign(w, { tree: 't3', adapter: out(PASS) })
+  assert.equal(await blockOf(subagent(w, 'Stop', 'r1')), '')
+  assert.equal(await reportOf(w, 'r1'), 'done')
+  // It is resumed and works on: the pass before that says nothing about the new work, even where no stop follows.
+  await toolCall(w, { tool: 'Read', file_path: '/x', agentId: 'other' })
+  assert.equal(await reportOf(w, 'r1'), 'done')
+  await toolCall(w, { tool: 'Read', file_path: '/x', agentId: 'r1' })
+  assert.equal(await reportOf(w, 'r1'), MARK + 'done')
+})
+
+test('a subagent that is resumed keeps its first start until a stop of it has passed', async () => {
+  const w = await enabled((x) => {
+    x.adapter = out(FAIL, 1)
+  })
+  await subagent(w, 'Start', 's1')
+  w.tree = 't2'
+  for (let i = 0; i < 3; i++) assert.match(await blockOf(subagent(w, 'Stop', 's1')), /FAIL/)
+  assert.deepEqual(await subagent(w, 'Stop', 's1'), {}) // let through red
+  // Its background command ends and Claude Code starts it again (seen live on 2.1.354): the red change is no less its own.
+  const seen = w.logs.length
+  await subagent(w, 'Start', 's1')
+  assert.deepEqual(await subagent(w, 'Stop', 's1'), {})
+  assert.match(w.logs.slice(seen).join('\n'), /let through after 3 blocks/)
+  assert.equal(await reportOf(w, 's1'), MARK + 'done')
+  assert.equal(w.adapterRuns, 1)
+})
+
+test('a subagent that was stopped before any stop of its own is gated when it is resumed', async () => {
+  const w = await enabled((x) => {
+    x.adapter = out(FAIL, 1)
+  })
+  await subagent(w, 'Start', 's2')
+  w.tree = 't2' // by the subagent or by someone else: nobody can say, so it is gated
+  await subagent(w, 'Start', 's2')
+  assert.match(await blockOf(subagent(w, 'Stop', 's2')), /verdict FAIL/)
+  assert.equal(await reportOf(w, 's2'), MARK + 'done')
+})
+
+test('a pass in another work tree does not clear a subagent that is resumed there', async () => {
+  const w = await enabled()
+  await subagent(w, 'Start', 's4')
+  w.tree = 't2' // left unchecked: the subagent was stopped
+  const other = await enabled()
+  await subagent(other, 'Start', 's4')
+  assert.equal(await blockOf(subagent(other, 'Stop', 's4')), '')
+  assert.equal(await reportOf(w, 's4'), MARK + 'done')
+})
+
+test('a subagent that is resumed after a passed stop starts anew', async () => {
+  const w = await enabled()
+  await subagent(w, 'Start', 's3')
+  w.tree = 't2'
+  assert.equal(await blockOf(subagent(w, 'Stop', 's3')), '')
+  Object.assign(w, { tree: 't3', adapter: out(FAIL, 1) }) // another agent makes the tree red meanwhile
+  await subagent(w, 'Start', 's3')
+  assert.deepEqual(await subagent(w, 'Stop', 's3'), {})
+  assert.equal(w.adapterRuns, 1)
+  assert.equal(await reportOf(w, 's3'), 'done')
+})
+
+test('a report is not marked for an unchanged subagent, with the mode off, or for an agent the mode never saw', async () => {
+  const w = await enabled((x) => {
+    x.adapter = out(FAIL, 1)
+  })
+  await subagent(w, 'Start', 'q1')
+  assert.equal(await blockOf(subagent(w, 'Stop', 'q1')), '')
+  assert.equal(await reportOf(w, 'q1'), 'done')
+  assert.equal(await reportOf(w, 'never-seen'), 'done')
+  // Turned off while the subagent works: its stop is not gated, so its report is not judged either.
+  await subagent(w, 'Start', 'q2')
+  await command(w, 'disable')
+  assert.equal(await blockOf(subagent(w, 'Stop', 'q2')), '')
+  assert.equal(await reportOf(w, 'q2'), 'done')
+  // A stop of the main agent or a task never makes a record that would mark a report.
+  await command(w, 'enable')
+  await stop(w)
+  await task(w)
+  assert.equal(await reportOf(w, ''), 'done')
+})
+
+test('a report is marked when the gate broke at the stop, or when ub-mode came ON after the subagent started', async () => {
+  const w = await enabled()
+  await subagent(w, 'Start', 'p1')
+  w.tree = 't2'
+  assert.equal(await blockOf(subagent(w, 'Stop', 'p1')), '')
+  assert.equal(await reportOf(w, 'p1'), 'done')
+  w.tree = 't3'
+  w.breakOp('fs.write', (p) => p === w.paths.receipt)
+  assert.match(await blockOf(subagent(w, 'Stop', 'p1')), /gate check itself failed/)
+  assert.equal(await reportOf(w, 'p1'), MARK + 'done')
+  const late = world((x) => {
+    x.adapter = out(FAIL, 1)
+  })
+  await subagent(late, 'Start', 'p2')
+  await command(late, 'enable')
+  await subagent(late, 'Stop', 'p2')
+  assert.equal(await reportOf(late, 'p2'), MARK + 'done')
+})
+
+test('a report is marked when the start hook broke with the mode ON, and not where the mode is not known ON', async () => {
+  const w = await enabled()
+  // No stop has run in this project: the start hook itself has to learn that the mode is ON.
+  const { remove } = w.$.fs
+  w.$.fs.remove = boom() // a synchronous throw while the start tree is read, which no .catch() on the call can absorb
+  assert.deepEqual(await subagent(w, 'Start', 'n1'), {})
+  assert.equal(await reportOf(w, 'n1'), MARK + 'done')
+  w.$.fs.remove = remove
+  // Resumed after a pass, and the start hook breaks: the old pass says nothing about this run.
+  assert.equal(await blockOf(subagent(w, 'Stop', 'n1')), '')
+  assert.equal(await reportOf(w, 'n1'), 'done')
+  w.$.fs.remove = boom()
+  await subagent(w, 'Start', 'n1')
+  assert.equal(await reportOf(w, 'n1'), MARK + 'done')
+  w.$.fs.remove = remove
+  assert.equal(await blockOf(subagent(w, 'Stop', 'n1')), '')
+  assert.equal(await reportOf(w, 'n1'), 'done')
+  const off = world((x) => x.breakOp('fs.read'))
+  off.breakOp('fs.exists')
+  off.breakOp('session.cwd')
+  assert.deepEqual(await subagent(off, 'Start', 'n2', { cwd: undefined }), {})
+  assert.equal(await reportOf(off, 'n2'), 'done')
+})
+
+test('a hook that breaks right after a toggle goes by the new state', async () => {
+  const w = await enabled()
+  const { read, exists } = w.$.fs
+  const breakReads = () => Object.assign(w.$.fs, { read: boom(), exists: boom() }) // synchronous throws: the state is never read
+  breakReads()
+  assert.deepEqual(await subagent(w, 'Start', 't1'), {})
+  assert.equal(await reportOf(w, 't1'), MARK + 'done')
+  assert.match(await blockOf(stop(w)), /gate check itself failed/)
+  Object.assign(w.$.fs, { read, exists })
+  await command(w, 'disable')
+  breakReads()
+  assert.deepEqual(await stop(w), {})
+  assert.deepEqual(await subagent(w, 'Start', 't2'), {})
+  assert.equal(await reportOf(w, 't2'), 'done')
+})
+
+test('a helper loop with an empty agent type is never held; one with no type is', async () => {
+  const w = await enabled((x) => {
+    x.adapter = out(FAIL, 1)
+  })
+  assert.deepEqual(await subagent(w, 'Stop', 'h1', { agent_type: '' }), {})
+  assert.equal(w.adapterRuns, 0)
+  assert.match(await blockOf(subagent(w, 'Stop', 'h2')), /verdict FAIL/)
+})
+
+test('a stop in another project neither clears nor drops the mark of a subagent', async () => {
+  const w = await enabled()
+  await subagent(w, 'Start', 'm1')
+  const off = world()
+  assert.equal(await blockOf(subagent(off, 'Stop', 'm1')), '')
+  assert.equal(await reportOf(w, 'm1'), MARK + 'done')
+  const outside = world((x) => {
+    x.git['rev-parse --show-toplevel'] = () => out('', 128)
+  })
+  assert.equal(await blockOf(subagent(outside, 'Stop', 'm1')), '')
+  assert.equal(await reportOf(w, 'm1'), MARK + 'done')
+  const green = await enabled()
+  assert.equal(await blockOf(subagent(green, 'Stop', 'm1')), '')
+  assert.equal(await reportOf(w, 'm1'), MARK + 'done')
+  assert.equal(await blockOf(subagent(w, 'Stop', 'm1')), '')
+  assert.equal(await reportOf(w, 'm1'), 'done')
+})
+
+test('a report that was refused and never replaced says so, also when the subagent then passes', async () => {
+  const w = await enabled((x) => {
+    x.adapter = out(FAIL, 1)
+  })
+  const end = (text) => blockOf(subagent(w, 'Stop', 'o2', { last_assistant_message: text }))
+  await subagent(w, 'Start', 'o2')
+  w.tree = 't2'
+  // The host asks for a new hand-in after a block, and delivers the refused text when none comes.
+  assert.match(await end(' first\n'), /verdict FAIL/)
+  Object.assign(w, { tree: 't3', adapter: out(PASS) })
+  assert.equal(await end('repaired, no new hand-in'), '')
+  assert.equal(await reportOf(w, 'o2', 'first'), OLD + '\nfirst')
+  assert.equal(await reportOf(w, 'o2', 'repaired, no new hand-in'), 'repaired, no new hand-in')
+  // The same text handed in once more, and let through, is a current one.
+  assert.equal(await end('first'), '')
+  assert.equal(await reportOf(w, 'o2', 'first'), 'first')
+})
+
+test('a red subagent let go gets both lines only for a refused text, and an empty text is never an old one', async () => {
+  const w = await redWorld()
+  const end = (text) => blockOf(subagent(w, 'Stop', 'o3', { last_assistant_message: text }))
+  assert.match(await end('report'), /FAIL/)
+  assert.match(await end(undefined), /FAIL/)
+  assert.match(await end('waiting'), /FAIL/)
+  assert.equal(await end('waiting'), '')
+  assert.equal(await reportOf(w, 'o3', 'report'), MARK.trimEnd() + '\n' + OLD + '\nreport')
+  assert.equal(await reportOf(w, 'o3', 'waiting'), MARK + 'waiting')
+  assert.equal(await reportOf(w, 'o3', ''), MARK)
+})
+
+test('a text refused by a broken stop hook or by a hook further down is an old one too', async () => {
+  const w = await enabled()
+  const e = (text) => base(w, { hook_event_name: 'SubagentStop', agent_id: 'o4', last_assistant_message: text })
+  await subagent(w, 'Start', 'o4')
+  assert.deepEqual(await fire(w, 'classic.SubagentStop', e('by another'), () => ({ block: 'not yet' })), { block: 'not yet' })
+  const { read, exists } = w.$.fs
+  Object.assign(w.$.fs, { read: boom(), exists: boom() })
+  assert.match(await blockOf(fire(w, 'classic.SubagentStop', e('by a broken one'))), /gate check itself failed/)
+  Object.assign(w.$.fs, { read, exists })
+  assert.deepEqual(await fire(w, 'classic.SubagentStop', e('last')), {})
+  for (const text of ['by another', 'by a broken one']) assert.equal(await reportOf(w, 'o4', text), OLD + '\n' + text)
+  assert.equal(await reportOf(w, 'o4', 'last'), 'last')
+})
+
+test('a stop hook that breaks for a subagent with no record still leaves its report marked', async () => {
+  const w = await enabled()
+  Object.assign(w.$.fs, { read: boom(), exists: boom() })
+  assert.match(await blockOf(subagent(w, 'Stop', 'o5', { last_assistant_message: 'x' })), /gate check itself failed/)
+  assert.equal(await reportOf(w, 'o5', 'x'), MARK.trimEnd() + '\n' + OLD + '\nx')
+  const off = world()
+  await stop(off)
+  Object.assign(off.$.fs, { read: boom(), exists: boom() })
+  assert.deepEqual(await subagent(off, 'Stop', 'o6', { last_assistant_message: 'x' }), {})
+  assert.equal(await reportOf(off, 'o6', 'x'), 'x')
+})
+
+test('a report another hook took away stays taken', async () => {
+  const w = await enabled()
+  await subagent(w, 'Start', 'o1')
+  const taken = { consumed: 'kept by another plugin' }
+  assert.equal(await fire(w, 'agent.report', { agentId: 'o1', status: 'completed', text: 'done' }, () => taken), taken)
 })
 
 test('a subagent started while ub-mode was off is gated at its stop', async () => {
@@ -956,8 +1481,226 @@ test('session start registers /ub-mode as an immediate command', async () => {
     return false
   })
   await fire(w, 'session.start', {})
-  const spec = { name: 'ub-mode', description: 'Owner switch for the automatic UB gates in this project', argumentHint: 'enable [tool folder] | disable | status', immediate: true }
+  const spec = { name: 'ub-mode', description: 'Owner switch for the automatic UB gates in this project', argumentHint: 'enable [tool folder] | disable | status | accept-removed <test file>', immediate: true }
   assert.deepEqual(seen, [spec])
+})
+
+// ---------------------------------------------------------------- whose blocks count toward letting a stop go
+
+const redWorld = (setup = () => undefined) => enabled((x) => {
+  x.adapter = out(FAIL, 1)
+  setup(x)
+})
+
+test('each agent is told three times before its own stop goes, whatever the others used up', async () => {
+  const w = await redWorld()
+  const stops = [() => subagent(w, 'Stop', 'count-1'), () => subagent(w, 'Stop', 'count-2'), () => stop(w)]
+  for (const one of stops) {
+    for (let i = 1; i <= 3; i++) assert.match(await blockOf(one()), /FAIL/, `block ${i}`)
+  }
+  assert.equal(await blockOf(stops[0]()), '')
+  // An agent that was let go can stop again with nothing new to tell it: it is not held again on the same tree.
+  for (let i = 0; i < 2; i++) assert.equal(await blockOf(stops[0]()), '')
+  assert.equal(await blockOf(stops[1]()), '')
+  // A background task that wakes the main agent changes nothing about that; a prompt of a person has it told again.
+  assert.equal(await blockOf(stops[2]()), '')
+  const machine = ['task-notification', 'scheduled-trigger', 'peer'].map((kind) => ({ origin: { kind } }))
+  for (const e of [...machine, { origin: { kind: 'unclassified' }, isMeta: true }]) {
+    await fire(w, 'prompt.submit', { text: 'x', ...e })
+    assert.equal(await blockOf(stops[2]()), '', JSON.stringify(e))
+  }
+  for (const kind of ['composer', 'unclassified']) {
+    await fire(w, 'prompt.submit', { text: 'x', origin: { kind } })
+    for (let i = 1; i <= 3; i++) assert.match(await blockOf(stops[2]()), /FAIL/, `${kind} ${i}`)
+    assert.equal(await blockOf(stops[2]()), '')
+    assert.equal(await blockOf(stops[0]()), '', 'a prompt says nothing to a subagent')
+  }
+  assert.deepEqual(w.receiptFiles(), [])
+  assert.equal(w.adapterRuns, 1)
+})
+
+test('a subagent let through for one kind of block still gets its three for another, and none after that', async () => {
+  const w = await redWorld((x) => {
+    x.toolsOk = false
+  })
+  const end = () => blockOf(subagent(w, 'Stop', 'kinds'))
+  for (let i = 0; i < 3; i++) assert.match(await end(), /could not run/)
+  assert.equal(await end(), '')
+  w.toolsOk = true
+  for (let i = 0; i < 3; i++) assert.match(await end(), /FAIL/)
+  for (let i = 0; i < 2; i++) assert.equal(await end(), '')
+  w.tree = 't2'
+  assert.match(await end(), /verdict FAIL/)
+})
+
+test('blocked task completions do not use up the blocks of a stop', async () => {
+  const w = await redWorld()
+  for (let i = 0; i < 4; i++) assert.match(await blockOf(task(w)), /FAIL/)
+  for (let i = 0; i < 3; i++) assert.match(await blockOf(stop(w)), /FAIL/)
+  assert.equal(await blockOf(stop(w)), '')
+})
+
+test('runs that could not start do not use up the blocks of a red result on the same tree', async () => {
+  const w = await redWorld((x) => {
+    x.toolsOk = false
+  })
+  for (let i = 0; i < 3; i++) assert.match(await blockOf(stop(w)), /could not run/)
+  w.toolsOk = true
+  for (let i = 0; i < 3; i++) assert.match(await blockOf(stop(w)), /FAIL/)
+  assert.equal(await blockOf(stop(w)), '')
+})
+
+test('blocks for a removed test do not use up the blocks of a red result, and nine is the most one agent gets', async () => {
+  const w = await redWorld((x) => {
+    Object.assign(x, { toolsOk: false, removed: gone('test_a.py') })
+  })
+  for (let i = 0; i < 3; i++) assert.match(await blockOf(stop(w)), /could not run/)
+  Object.assign(w, { toolsOk: true, adapter: UNACCEPTED('test_a.py') })
+  for (let i = 0; i < 3; i++) assert.match(await blockOf(stop(w)), /test files were removed/)
+  // The owner's word typed in another session: this one keeps its counts, and the tree stays the same.
+  w.put(w.paths.accepted, sealAccepted({ root: w.root, items: [{ path: 'test_a.py', blob: 'b1' }], at: 'x' }, KEY))
+  w.adapter = out(FAIL, 1)
+  for (let i = 0; i < 3; i++) assert.match(await blockOf(stop(w)), /FAIL/)
+  assert.equal(await blockOf(stop(w)), '')
+})
+
+test('accept-removed and enable start every count again', async () => {
+  const w = await redWorld((x) => {
+    x.removed = gone('test_a.py')
+  })
+  for (const args of ['accept-removed test_a.py', 'enable']) {
+    for (let i = 0; i < 3; i++) await stop(w)
+    for (let i = 0; i < 3; i++) await subagent(w, 'Stop', 'count-3')
+    await command(w, args)
+    assert.match(await blockOf(stop(w)), /FAIL/, args)
+    assert.match(await blockOf(subagent(w, 'Stop', 'count-3')), /FAIL/, args)
+    await command(w, 'enable')
+  }
+})
+
+// ---------------------------------------------------------------- removed files
+
+const gone = (path, blob = 'b1') => `:100644 000000 ${blob} 0000 D\0${path}\0`
+/** A report of the real adapter for test files that went away with nobody's word. */
+const UNACCEPTED = (...paths) => out(JSON.stringify({ ...JSON.parse(report('INCOMPLETE', PASSING)), removed_unaccepted: paths }), 2)
+const argvOf = (w) => w.adapterArgv.join(' ')
+
+test('a change that only takes Python files away runs the gates and gets no clean receipt', async () => {
+  const w = await enabled((x) => {
+    Object.assign(x, { status: ' D test_calc.py\0', removed: gone('test_calc.py'), adapter: UNACCEPTED('test_calc.py') })
+  })
+  const text = await blockOf(stop(w))
+  assert.match(text, /test files were removed/)
+  assert.match(text, /\/ub-mode accept-removed test_calc\.py/)
+  assert.doesNotMatch(text, /Fix the code/)
+  assert.match(argvOf(w), /--removed test_calc\.py/)
+  assert.doesNotMatch(argvOf(w), /--accept-removed/)
+  assert.deepEqual(w.receiptFiles(), [])
+  assert.match(await denyOf(bash(w, 'git commit -am x')), /git commit refused/)
+  assert.match(await blockOf(stop(w)), /test files were removed/)
+  assert.equal(w.adapterRuns, 1)
+})
+
+test('accept-removed reruns the gates on the same tree, for that path and that content only', async () => {
+  const w = await enabled((x) => {
+    Object.assign(x, { status: '', removed: gone('test_a.py') + gone('test_b.py'), adapter: UNACCEPTED('test_a.py', 'test_b.py') })
+  })
+  await stop(w)
+  assert.match(await textOf(command(w, 'accept-removed ./test_a.py')), /test_a\.py accepted.*Still waiting for you: test_b\.py/)
+  w.adapter = UNACCEPTED('test_b.py')
+  assert.match(await blockOf(stop(w)), /- test_b\.py/)
+  assert.match(argvOf(w), /--removed test_a\.py --removed test_b\.py --accept-removed test_a\.py --seconds/)
+  assert.doesNotMatch(await textOf(command(w, 'accept-removed test_b.py')), /Still waiting/)
+  w.adapter = out(PASS)
+  assert.equal(await blockOf(stop(w)), '')
+  assert.match(argvOf(w), /--accept-removed test_a\.py --accept-removed test_b\.py/)
+  assert.equal(w.adapterRuns, 3)
+  assert.equal(w.receiptFiles().length, 1)
+  // The file came back with other content and was removed again: a new removal, so the word does not carry over.
+  Object.assign(w, { tree: 't2', removed: gone('test_a.py', 'b2') })
+  await stop(w)
+  assert.doesNotMatch(argvOf(w), /--accept-removed/)
+})
+
+test('accept-removed: only the owner, only a path that is removed, and a broken git changes nothing', async () => {
+  const w = await enabled((x) => {
+    x.removed = gone('test_a.py')
+  })
+  assert.match(await textOf(command(w, 'accept-removed test_a.py', 'sdk')), /refused/)
+  assert.match(await textOf(command(w, 'accept-removed other.py')), /not a removed Python file.*test_a\.py/)
+  const early = await enabled((x) => {
+    x.removed = gone('old.py')
+  })
+  assert.match(await textOf(command(early, 'accept-removed old.py')), /is not a test file.*Nothing changed/)
+  assert.equal(early.files.has(early.paths.accepted), false)
+  w.removed = ''
+  assert.match(await textOf(command(w, 'accept-removed other.py')), /No Python file is removed/)
+  w.removedExit = 128
+  assert.match(await textOf(command(w, 'accept-removed test_a.py')), /could not list the removed files/)
+  w.git['write-tree'] = () => out('', 1)
+  assert.match(await textOf(command(w, 'accept-removed test_a.py')), /could not list the removed files/)
+  assert.equal(w.files.has(w.paths.accepted), false)
+})
+
+test('two acceptances in a row, with no stop between them or before them, both count', async () => {
+  const w = await enabled((x) => {
+    x.removed = gone('test_a.py') + gone('tests/helper.py') + gone('old.py')
+  })
+  assert.match(await textOf(command(w, 'accept-removed test_a.py')), /Still waiting for you: tests\/helper\.py\.$/)
+  assert.doesNotMatch(await textOf(command(w, 'accept-removed tests/helper.py')), /Still waiting|Nothing changed/)
+  assert.equal(await blockOf(stop(w)), '')
+  assert.match(argvOf(w), /--accept-removed test_a\.py --accept-removed tests\/helper\.py/)
+})
+
+test('a removed Python file beside a changed file of another language goes to the gates and blocks', async () => {
+  const w = await enabled((x) => {
+    Object.assign(x, { status: ' D old.py\0 M web/app.ts\0', removed: gone('old.py') })
+    x.adapter = out(report('INCOMPLETE', { status: 'INCOMPLETE', reasons: ['unsupported changed source language: web/app.ts'], details: {} }), 2)
+  })
+  assert.match(await blockOf(stop(w)), /unsupported changed source language: web\/app\.ts/)
+  assert.match(argvOf(w), /--removed old\.py/)
+  assert.deepEqual(w.receiptFiles(), [])
+})
+
+test('accept-removed says so when ub-mode is off', async () => {
+  const w = world((x) => {
+    x.removed = gone('test_a.py')
+  })
+  const text = await textOf(command(w, 'accept-removed test_a.py'))
+  assert.match(text, /accepted\. ub-mode is OFF here/)
+  assert.doesNotMatch(text, /reruns the gates/)
+})
+
+test('a removal gated and committed alone is not in the range of the next change', async () => {
+  const w = await enabled((x) => {
+    Object.assign(x, { status: ' D old.py\0', removed: gone('old.py') })
+  })
+  assert.equal(await blockOf(stop(w)), '')
+  // The commit keeps the tree; then only the other language changes, and neither t1 nor h2 has old.py.
+  Object.assign(w, { tree: 't2', head: 'h2', status: ' M web/app.ts\0', diff: 'web/app.ts\0', removed: '' })
+  assert.equal(await blockOf(stop(w)), '')
+  assert.equal(w.adapterRuns, 1)
+})
+
+test('an acceptance file the mod did not seal counts for nothing', async () => {
+  const w = await enabled((x) => {
+    Object.assign(x, { removed: gone('test_a.py'), adapter: UNACCEPTED('test_a.py') })
+  })
+  w.put(w.paths.accepted, JSON.stringify({ v: 1, root: w.root, items: [{ path: 'test_a.py', blob: 'b1' }], at: 'x', mac: 'ab' }))
+  await stop(w)
+  assert.doesNotMatch(argvOf(w), /--accept-removed/)
+})
+
+test('a removal committed before the stop is read from the receipt tree, and an unreadable list blocks', async () => {
+  const w = await enabled()
+  assert.equal(await blockOf(stop(w)), '')
+  Object.assign(w, { tree: 't2', head: 'h2', status: '', adapter: UNACCEPTED('test_a.py') })
+  w.git['diff --raw -z --no-abbrev --no-renames --diff-filter=D t1 t2'] = () => out(gone('test_a.py'))
+  assert.match(await blockOf(stop(w)), /test files were removed/)
+  w.git['diff --raw -z --no-abbrev --no-renames --diff-filter=D h2 t2'] = () => out('', 128)
+  const runs = w.adapterRuns
+  assert.match(await blockOf(stop(w)), /could not list what changed since/)
+  assert.equal(w.adapterRuns, runs)
 })
 
 // Last on purpose: the module keeps the first HOME it reads for the rest of the session.

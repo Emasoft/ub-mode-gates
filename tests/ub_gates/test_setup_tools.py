@@ -5,6 +5,8 @@ for success, failure, a missing program and a timeout. Every other step fakes _r
 command list, so a changed pin, flag or path fails a test.
 """
 
+import base64
+import hashlib
 import json
 import os
 import sys
@@ -145,7 +147,10 @@ def test_fetch_tool_refuses_a_dirty_clone_at_the_pin_without_touching_it(tmp_pat
 
 
 def _locked_env(root, *dist_infos):
-    """An interpreter, a site folder holding the given dist-info folders, and a lock of two pins."""
+    """An interpreter, a site folder holding the given dist-info folders, and a lock of two pins.
+
+    Each dist-info folder holds a RECORD that lists only itself, as an intact install would.
+    """
     python = root / preflight.TOOL_PYTHON
     python.parent.mkdir(parents=True)
     python.write_text("")
@@ -153,16 +158,43 @@ def _locked_env(root, *dist_infos):
     site.mkdir(parents=True)
     for name in dist_infos:
         (site / name).mkdir()
+        (site / name / "RECORD").write_text(f"{name}/RECORD,,\n")
     (root / "lock").mkdir()
     (root / "lock" / "requirements.lock").write_text("tree-sitter==0.27.0 \\\n    --hash=sha256:aa\nb==2\n")
+    return site
+
+
+def _listed_file(site, data):
+    """b/__init__.py, listed in the b-2 RECORD with the sha256 of data."""
+    file = site / "b" / "__init__.py"
+    file.parent.mkdir()
+    file.write_bytes(data)
+    digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode("ascii").rstrip("=")
+    with (site / "b-2.dist-info" / "RECORD").open("a", encoding="utf-8") as record:
+        record.write(f"b/__init__.py,sha256={digest},{len(data)}\n")
+    return file
+
+
+def _sync(root, *extra):
+    return ["uv", "pip", "sync", "--python", str(root / preflight.TOOL_PYTHON), "--require-hashes", "--link-mode", "copy",
+            *extra, str(root / "lock" / "requirements.lock")]
 
 
 def test_make_env_keeps_an_env_that_holds_exactly_the_locked_packages(tmp_path, monkeypatch):
-    _locked_env(tmp_path, "tree_sitter-0.27.0.dist-info", "b-2.dist-info")
+    _listed_file(_locked_env(tmp_path, "tree_sitter-0.27.0.dist-info", "b-2.dist-info"), b"x = 1\n")
     runs = _Runs()
     monkeypatch.setattr(setup_tools, "_run", runs)
     setup_tools.make_env(tmp_path, tmp_path / "lock")
     assert runs.calls == []
+
+
+def test_make_env_leaves_an_unlisted_file_for_preflight_to_report(tmp_path, monkeypatch):
+    site = _locked_env(tmp_path, "tree_sitter-0.27.0.dist-info", "b-2.dist-info")
+    (site / "added.py").write_text("x = 1\n")
+    runs = _Runs()
+    monkeypatch.setattr(setup_tools, "_run", runs)
+    setup_tools.make_env(tmp_path, tmp_path / "lock")
+    assert runs.calls == [] and (site / "added.py").exists()
 
 
 def test_make_env_syncs_a_drifted_env_without_making_a_new_venv(tmp_path, monkeypatch):
@@ -170,20 +202,39 @@ def test_make_env_syncs_a_drifted_env_without_making_a_new_venv(tmp_path, monkey
     runs = _Runs()
     monkeypatch.setattr(setup_tools, "_run", runs)
     setup_tools.make_env(tmp_path, tmp_path / "lock")
-    assert [call[0] for call in runs.calls] == [
-        ["uv", "pip", "sync", "--python", str(tmp_path / preflight.TOOL_PYTHON), "--require-hashes",
-         str(tmp_path / "lock" / "requirements.lock")],
-    ]
+    assert [call[0] for call in runs.calls] == [_sync(tmp_path)]
+
+
+def test_make_env_reinstalls_without_the_cache_when_a_listed_file_differs(tmp_path, monkeypatch):
+    file = _listed_file(_locked_env(tmp_path, "tree_sitter-0.27.0.dist-info", "b-2.dist-info"), b"x = 1\n")
+    file.write_bytes(b"x = 2\n")
+    runs = _Runs()
+
+    def reinstall(command, env=None):
+        file.write_bytes(b"x = 1\n")
+        return runs(command, env)
+
+    monkeypatch.setattr(setup_tools, "_run", reinstall)
+    setup_tools.make_env(tmp_path, tmp_path / "lock")
+    assert [call[0] for call in runs.calls] == [_sync(tmp_path, "--reinstall", "--no-cache")]
+
+
+def test_make_env_refuses_when_a_listed_file_is_still_bad_after_the_reinstall(tmp_path, monkeypatch):
+    _listed_file(_locked_env(tmp_path, "tree_sitter-0.27.0.dist-info", "b-2.dist-info"), b"x = 1\n").unlink()
+    runs = _Runs()
+    monkeypatch.setattr(setup_tools, "_run", runs)
+    with pytest.raises(setup_tools.SetupError, match="b/__init__.py is still missing or differs"):
+        setup_tools.make_env(tmp_path, tmp_path / "lock")
+    assert [call[0] for call in runs.calls] == [_sync(tmp_path, "--reinstall", "--no-cache")]
 
 
 def test_make_env_creates_the_venv_then_syncs_the_hashed_requirements(tmp_path, monkeypatch):
     runs = _Runs()
     monkeypatch.setattr(setup_tools, "_run", runs)
     setup_tools.make_env(tmp_path, tmp_path / "lock")
-    python = str(tmp_path / preflight.TOOL_PYTHON)
     assert [call[0] for call in runs.calls] == [
         ["uv", "venv", "--python", "3.13", str(tmp_path / "envs" / "ub")],
-        ["uv", "pip", "sync", "--python", python, "--require-hashes", str(tmp_path / "lock" / "requirements.lock")],
+        _sync(tmp_path),
     ]
 
 
@@ -272,6 +323,14 @@ def test_main_reports_a_step_that_fails_as_exit_2(tmp_path, monkeypatch, capsys)
 
     code, report = _main(monkeypatch, capsys, ["--root", str(tmp_path)], setup=failing)
     assert (code, report) == (2, {"ok": False, "reasons": ["git broke"]})
+
+
+def test_main_reports_a_step_out_of_time_as_exit_2(tmp_path, monkeypatch, capsys):
+    def late(root):
+        raise preflight.TimeLimit("time limit: git did not finish in 60 s")
+
+    code, report = _main(monkeypatch, capsys, ["--root", str(tmp_path)], setup=late)
+    assert (code, report) == (2, {"ok": False, "reasons": ["time limit: git did not finish in 60 s"]})
 
 
 def test_main_exit_1_lists_the_reasons_when_the_folder_is_not_the_proven_one(tmp_path, monkeypatch, capsys):

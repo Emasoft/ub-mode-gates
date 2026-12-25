@@ -432,7 +432,8 @@ check on in each project where you want it:
 /ub-mode enable                # per project, typed by you: turns the automatic check on
 ```
 
-Prerequisites: Claude Code 2.1.275 or later; macOS on Apple silicon (the only
+Prerequisites: Claude Code 2.1.354 or later (the version the automatic check was
+tried on; an older one turns the plugin off or refuses its hooks); macOS on Apple silicon (the only
 platform the grammar lock was made on, any other is refused before a fetch);
 `git`, `uv` and `python3`; network access for the one-time setup. Nothing is
 compiled. The runner and the automatic check cover Python projects with a
@@ -447,7 +448,7 @@ and Python by hand.
 | The rule and the manual gates | tells the agent to run the three gates after every change and what green means | `ub-gates` | the plugin is enabled | `/plugin disable ub-mode-gates` |
 | The tool setup | fetches the three tools at their pinned commits, a hash-pinned Python environment and the prebuilt grammar into the plugin data folder | `ub-setup` (user-invoked only) | `/ub-mode-gates:ub-setup` | never run it, or delete `${CLAUDE_PLUGIN_DATA}/tools` |
 | The runner | runs the gates in a throwaway copy of the project and prints one JSON verdict | described in `ub-gates` | run on request, or by the automatic check | it runs only when called |
-| The automatic check | when a turn, a subagent or a task ends, runs the runner unless a receipt already covers the exact tree, and blocks that end on a red, missing or stale result (a stop is let through unverified after 3 blocks on an unchanged tree); also refuses `git commit` and `git push` with no current receipt, and a push while Python files differ from HEAD | `ub-mode-help` | `/ub-mode enable` (you type it; the model cannot) | `/ub-mode disable` pauses it without removing anything; `/ub-mode status` shows the state |
+| The automatic check | when a turn, a subagent or a task ends, runs the runner unless a receipt already covers the exact tree, and blocks that end on a red, missing or stale result (a stop is let through unverified after 3 blocks of the same agent on an unchanged tree); also refuses `git commit` and `git push` with no current receipt, and a push while Python files differ from HEAD | `ub-mode-help` | `/ub-mode enable` (you type it; the model cannot) | `/ub-mode disable` pauses it without removing anything; `/ub-mode status` shows the state |
 | The UML viewer | not shipped: no license at the pinned commit, and a viewer-only launcher tried on 2026-12-18 showed a blank window (card `TRDD-S6T5ALD6`) | none | none | none |
 
 The automatic check is **off until you turn it on**, in every project.
@@ -459,8 +460,14 @@ cover a session without the plugin, you pressing Esc, a commit or push made from
 another terminal or through a tool other than Bash, a shell form its guard does
 not parse, or code that deliberately writes where you can write (cards
 `TRDD-UN00T1V6` and `TRDD-PCZ12Q5J`). A red stop is let through, marked
-unverified and with no receipt, after 3 blocks on an unchanged tree; commit and
-push stay refused, and a task completion is never let through. A missing tool
+unverified and with no receipt, after 3 blocks of the same agent on an unchanged tree
+(3 for each kind of block: no result, a removed test file, a red result; so at most 9;
+what starts the counts again is in the `ub-mode-help` skill); commit and
+push stay refused, and a task completion is never let through. The report of a
+subagent that no passed stop covers reaches the main agent with a line on top that
+says NOT VERIFIED (exceptions: limits section of the `ub-mode-help` skill). Side
+questions that Claude Code or a plugin puts to the model are not held, except in a
+session started with `--agent`. A missing tool
 folder, a missing runner or a failed run is reported as such and is never counted
 as a pass. With no usable receipt, the check also gates every file changed in
 commits that no remote-tracking branch has; in a repository with no
@@ -489,10 +496,20 @@ about it is stated here.
   preflight; keep such files in `.gitignore`.
 - The tool environment must hold exactly the package versions of
   `tools/lock/requirements.lock`, or the run is INCOMPLETE. `ub-setup` repairs a
-  missing package; a repair of a wrong version is not tested. If the refusal
+  missing package and a wrong version. If the refusal
   stays, move `envs/ub` out of the tool folder and run `ub-setup` again.
-- Not detected: tool files altered in place, a package without a `dist-info`
-  folder, a change in a tool clone that git ignores, a `sitecustomize` in the
+- Gate 2 compares each changed file with the other Python source files of the
+  project too (not with unchanged tests or the folders dryer skips), so it also
+  finds a copy of code in a file you did not change. The bare
+  `dryer <changed paths>` compares the given files only.
+- A file in the tool site-packages that does not match the `RECORD` of its
+  package makes the run INCOMPLETE, and the reason names it (`__pycache__`,
+  `.DS_Store` and the root `ub-tools.pth` are exempt). `ub-setup` reinstalls a
+  changed or lost file; for an entry no `RECORD` lists or that cannot be read, or a reason that stays,
+  move `envs/ub` away and run `ub-setup` again. This catches accidents only:
+  whoever can write the tool folder can rewrite a `RECORD` too.
+- Not detected: `.pyc` files, the interpreter or the standard library altered
+  in place, a change in a tool clone that git ignores, a `sitecustomize` in the
   base Python, and the `home` line of `pyvenv.cfg`. The tool interpreter starts
   before the tool clones are checked.
 - When the tests collect no coverage data, gate 3 runs no mutant: every listed
@@ -506,18 +523,115 @@ about it is stated here.
   A changed source file that pytest does not collect leaves gate 3 INCOMPLETE
   when it is under a top-level `test`, `tests`, `spec`, `specs` or `__tests__`
   folder or `src/test(s)`, or is named `test_*.py` or `*_test.py`.
+- The throwaway copy holds every file git lists: tracked files, and new ones it does not ignore.
+  The run is INCOMPLETE when one of them is a link with an absolute target or a target outside
+  the project, or a git submodule or another repository inside the project, also when the change
+  does not touch it. It is INCOMPLETE too with 100,000 files and folders or more, and when the
+  files add up to more than 200 MiB (`--max-bytes` of the runner; the automatic check always
+  uses 200 MiB). A folder that git ignores does not count: with `.claude/worktrees/` in
+  `.gitignore`, the worktrees of subagents do not get in the way.
+- The project has to use pytest: a `pytest.ini` or `conftest.py` in its root folder, or the word
+  pytest in `pyproject.toml`, `setup.cfg` or `tox.ini`. Its `.venv` (or `venv`) has to hold
+  `pytest` and `coverage`. Otherwise the run is INCOMPLETE.
+- A changed file of any kind in a folder that crapper or dryer skips makes the run INCOMPLETE,
+  for example in `build`, `dist`, `out`, `target`, `vendor`, `node_modules`, `coverage` or
+  `testdata`.
+- Each step, such as the project tests or the mutation sweep, may take 10 minutes at most
+  (`--seconds` lowers it). A longer step makes the run INCOMPLETE. The automatic check gives the
+  whole run 10 minutes, and one step up to 9 of them. The mutation sweep runs the whole test
+  suite once for each mutation site of the changed files, so with a suite of 5 seconds about 90
+  sites fit; a bigger change never passes there. Starting each run from the same files and ending what
+  it left adds about 0.7 seconds, 1.2 with 10,000 files in the project and 2.2 with 50,000 (measured on a
+  busy Mac, with tests that leave nothing). A gate run that is stopped from outside leaves its folders, named
+  `ub-gates-*`, in `/private/tmp`; remove them when no gate run is going. The bare `mutator` has no such
+  limit.
+- The project tests get none of your environment variables and only the system programs on the
+  `PATH`. A test that needs a variable or a program from Homebrew fails. The home and the temporary
+  folder are new and empty, except that crapper runs the tests with a copy of its grammar cache in the home.
+- mutator judges every mutant from the same files: what a test run leaves in the project, the home
+  or the temporary folder is moved away before the next one, and programs that it leaves running are
+  ended. When a run could not start that way, or a program could not be ended, there is no PASS.
+  Known cases that are not reset: a fixed path outside the project, for example in `/tmp`; a database
+  or another server that was there before; a container or service that a test starts through such a
+  server; named shared memory; a settings file that a test changes only for some mutant; a program that
+  a test starts in a session of its own; and one that it starts in a process group of its own, when
+  mutator ended that run on a timeout. There a weak test that tidies up only when it passes can get a
+  PASS that it does not deserve: it fails rightly for one mutant, and for the next ones only because of
+  what was left. Release 0.2.4 and those before it reset nothing (shown with 0.2.4, for files and for a
+  program that stays). A test that tidies up in a fixture or in `finally` does it when it fails too, but not
+  when mutator ends the run on a timeout.
+- New files that the project tests leave in the copy (`.coverage`, `.hypothesis`, reports) are
+  removed after each step, except in folders named `.metrics` or `target`: there they make the run
+  INCOMPLETE. So does a test that changes or removes a file of the project. A process that a test
+  starts in a session of its own is not stopped. It is often not noticed, and it can still hold a port
+  when the next test run starts. When its command line names the copy, it is noticed after every step
+  while it still runs, and what ran then counts as INCOMPLETE:
+  a gate, the project tests (they decide gate 3), or the listing of the tests (it stops all three
+  gates). Another gate can still make the run FAIL. When the process still writes in its temporary
+  folder at the end, that folder may stay in `/private/tmp`. The report of the runner then names it as
+  `scratch_left`, and the verdict stays as it is; the automatic check does not show that field.
+- After every step the runner lists all processes with `ps`, to find one that still works in the copy.
+  On one Mac `ps` sometimes hung for over 2 minutes, for a reason not known. The run waits until that is
+  over, several minutes when it happens more than once, and the automatic check has 10 minutes for all of
+  it. When a list took over 60 seconds, the step counts as INCOMPLETE (`process snapshot failed`). Run the
+  gates again.
+- When the pytest settings of the project use `--cov` or `-n` and the plugin is in its `.venv`, the
+  runner adds `--no-cov` or `-n0`, because both take the measuring away from crapper. So
+  `--cov-fail-under` has no effect in the gates, and the tests run one at a time. A pytest that a
+  test starts gets the same option and fails when its own Python lacks the plugin.
+- One Python project per repository. crapper takes the nearest folder with a `pyproject.toml`
+  as the project of a source file (else the nearest `setup.cfg`, `setup.py`, `pytest.ini`,
+  then `tox.ini`) and uses the `.venv` there. When that is a subfolder, the run is
+  INCOMPLETE (`coverage is missing`). Leave the automatic check off in such a repository.
+- The project may be installed in its own `.venv` as an editable install, as `uv sync` does
+  it: the tests then import the throwaway copy. Limits:
+  - Only path files (`.pth`) with plain folder lines are followed. Lines that run code, such as the
+    import hook that setuptools writes for a mapped folder (`package-dir`), are ignored: the tests
+    then import the installed code, so changed lines count as uncovered and gate 3 fails. Set the
+    pytest `pythonpath` to the folder that holds the package. A flat layout needs nothing. Build
+    tools whose hook goes before the import path were not tried.
+  - setuptools leaves a `*.egg-info` folder in the project. Ignore it in git, or its `PKG-INFO`
+    makes the run INCOMPLETE.
+  - A normal, not editable, install of code in `src` is a second copy of that code, so changed
+    lines count as uncovered and gate 3 fails. Set `pythonpath = ["src"]` for pytest, or
+    install it editable.
+  - With an editable install, a file directly in the installed folder with the name of a
+    standard module (`src/queue.py`) replaces that module during the gates.
+  - When the installed folder is neither `src` nor the project root, a mutant is not seen by a
+    program that a test starts from another folder. It can then survive a good test, and gate 3 fails.
+- Removed `.py` files are judged too, a renamed file counting as removed under
+  its old name. When only Python files went away, the project tests run and
+  decide (exit 0 as NOT_APPLICABLE when they pass). A removed test file makes
+  the run INCOMPLETE until the owner accepts it: `--accept-removed <path>` here,
+  `/ub-mode accept-removed <path>` in the automatic check. With no tests left,
+  the run is NOT_APPLICABLE only when an accepted test removal is part of it.
+  Releases 0.2.0 to 0.2.4 leave removed files out, so there removing a failing
+  test can turn a FAIL into a PASS.
+- A removed `.py` file beside a changed file of another language is INCOMPLETE,
+  and so is removed code in a project with no tests; `--accept-removed` clears
+  neither, it is for test files only.
+- A test file is known by its name (`test_*.py`, `*_test.py`, `conftest.py`) or
+  by a top-level or `src/` test folder. Not flagged: a test that only a custom
+  `python_files` pattern names, a helper in a nested test folder, a test emptied
+  in place, and removed code that no test uses.
+- A check before the gates that takes over 60 seconds ends the run as INCOMPLETE with
+  a reason that names a `time limit:`. Nothing was judged then; run it again. The
+  automatic check does that by itself after a pause.
 - Isolation is for a careless agent, not a hostile one.
 
-Run it by hand from outside the project, with the plugin on `PYTHONPATH`:
+Run it by hand from outside the project, with the plugin on `PYTHONPATH` and the
+Python of the tool folder (the runner needs 3.11 or later; the `python3` of a
+Mac can be 3.9):
 
 ```bash
-cd /tmp && PYTHONPATH=<plugin folder> python3 -m scripts.ub_gates.adapter \
+cd /tmp && PYTHONPATH=<plugin folder> <tool folder>/envs/ub/bin/python -B -m scripts.ub_gates.adapter \
   --root <project> --tools-root <tool folder> --changed-from-git \
   --allow-project-python --allow-collection --allow-baseline \
   --allow-crapper-coverage --allow-mutation-sweep
 ```
 
-`--changed-from-git` adds every file git reports as changed or untracked. In a
+`--changed-from-git` adds every file git reports as changed, untracked or
+removed. Name a removal that is already committed with `--removed <path>`. In a
 linked worktree it reports incomplete, because `.git` is not a folder there.
 
 ## Attribution

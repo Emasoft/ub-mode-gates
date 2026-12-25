@@ -86,20 +86,38 @@ def fetch_tool(root, name):
 
 
 def make_env(root, lock=LOCK_DIR):
-    """The tool interpreter holding exactly the hash-pinned requirements; an env already locked is kept.
+    """The tool interpreter holding exactly the hash-pinned requirements; an env already locked and intact is kept.
 
     Why: an interpreter that is already there may hold other package versions, and preflight refuses
     that env; sync installs the pins and removes every other distribution, so a drifted env is repaired.
-    uv pip sync takes the lock as a positional file: it refuses -r (uv 0.13.9).
+    uv pip sync takes the lock as a positional file: it refuses -r (uv 0.13.9). --link-mode copy gives the
+    env its own copy of every file, so an edit in the env never reaches uv's cache and the reverse. A listed
+    file that is missing or differs from its RECORD needs --reinstall --no-cache: a plain --reinstall was
+    tested and put the altered file back from uv's cache. Nothing is deleted here; an unlisted file is left
+    for preflight.tool_env_reasons to report.
     """
     python = root / preflight.TOOL_PYTHON
     if not python.is_file():
         _run(["uv", "venv", "--python", PYTHON_VERSION, str(root / "envs" / "ub")])
     requirements = lock / "requirements.lock"
     site, _ = preflight._site_listing(root)
-    if site is not None and preflight.packages_locked(site, requirements):
+    listed_bad = preflight.files_intact(site)[0] if site is not None else None
+    if site is not None and listed_bad is None and preflight.packages_locked(site, requirements):
         return
-    _run(["uv", "pip", "sync", "--python", str(python), "--require-hashes", str(requirements)])
+    repair = ["--reinstall", "--no-cache"] if listed_bad else []
+    _run(["uv", "pip", "sync", "--python", str(python), "--require-hashes", "--link-mode", "copy", *repair,
+          str(requirements)])
+    if listed_bad:
+        _require_intact(root)
+
+
+def _require_intact(root):
+    """SetupError when a listed file of the tool env is still missing or differs after the reinstall."""
+    site, _ = preflight._site_listing(root)
+    bad = preflight.files_intact(site)[0] if site is not None else "site-packages"
+    if bad is not None:
+        raise SetupError(f"tool env: {bad} is still missing or differs from its package RECORD after a reinstall; "
+                         "move envs/ub out of the tool folder and run /ub-setup again")
 
 
 def write_pth(root):
@@ -156,7 +174,7 @@ def main(argv=None):
         return 2
     try:
         reasons = setup(root)
-    except SetupError as error:
+    except (SetupError, preflight.TimeLimit) as error:
         print(json.dumps({"ok": False, "reasons": [str(error)]}, indent=2))
         return 2
     return _report(not reasons, reasons)

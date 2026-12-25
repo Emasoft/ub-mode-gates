@@ -147,13 +147,17 @@ def test_valid_evidence_pass():
 def test_each_marker_alone(marker):
     result = run({"a.py": [fn()]}, [entry()], HALF, stderr="x " + marker + " y")
     assert result["status"] == verdict.INCOMPLETE
-    assert result["reasons"] == ["crapper stderr holds: " + marker]
+    assert result["reasons"] == ["crapper stderr holds: " + marker + gate1.HINTS.get(marker, "")]
     assert result["details"] == {"files": {"a.py": INCOMPLETE_FILE}}
 
 
 def test_markers_in_markers_order():
     result = run({"a.py": [fn()]}, [entry()], HALF, stderr="Python tests exited\ncoverage is missing")
-    assert result["reasons"] == ["crapper stderr holds: coverage is missing", "crapper stderr holds: Python tests exited"]
+    assert result["reasons"] == [
+        "crapper stderr holds: coverage is missing (seen when a changed file is in a subfolder with its own"
+        " pyproject.toml, setup.cfg, setup.py, pytest.ini or tox.ini: such a package cannot be judged from the project root)",
+        "crapper stderr holds: Python tests exited",
+    ]
 
 
 def test_not_fresh():

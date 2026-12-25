@@ -355,3 +355,95 @@ def test_read_bytes_names_an_unsealed_path(tmp_path: Path) -> None:
     seal = Seal(tmp_path, 100, {})
     with pytest.raises(DriftError, match="sealed manifest has no regular file: absent.txt"):
         seal.read_bytes("absent.txt")
+
+
+KEPT = (".metrics", "target")
+
+
+def _sealed_copy(tmp_path: Path) -> tuple[Path, Seal]:
+    """A copy with one file in a folder and a link to a folder outside, like the one to the virtualenv."""
+    copy, outside = tmp_path / "copy", tmp_path / "outside"
+    _write(copy, "pkg/data.txt", "same")
+    _write(outside, "live.txt", "live")
+    os.symlink(outside, copy / ".venv")
+    sealed = expected(copy, ["pkg/data.txt"], 1000, links={".venv": str(outside)})
+    return copy, Seal(copy, 1000, sealed)
+
+
+def test_drop_new_removes_what_the_tests_left_and_nothing_else(tmp_path: Path) -> None:
+    copy, seal = _sealed_copy(tmp_path)
+    _write(copy, ".coverage", "new")
+    _write(copy, "pkg/report.txt", "new")
+    _write(copy, ".hypothesis/a/b.txt", "new")
+    os.symlink(tmp_path / "outside", copy / "pkg/out-link")
+    os.symlink("nowhere", copy / "dangling")
+    os.mkfifo(copy / "pipe")
+    seal.drop_new(KEPT)
+    seal.check()
+    assert sorted(path.relative_to(copy).as_posix() for path in copy.rglob("*")) == [".venv", "pkg", "pkg/data.txt"]
+    assert (tmp_path / "outside/live.txt").read_text(encoding="utf-8") == "live"
+
+
+@pytest.mark.parametrize("name", [".metrics/mutate/x.edn", "target/x.txt", "pkg/target/x.txt", "pkg/.metrics/x.edn"])
+def test_drop_new_keeps_the_folders_of_tool_results_at_any_depth(tmp_path: Path, name: str) -> None:
+    copy, seal = _sealed_copy(tmp_path)
+    _write(copy, name, "stray")
+    seal.drop_new(KEPT)
+    assert (copy / name).read_text(encoding="utf-8") == "stray"
+    with pytest.raises(DriftError, match="undeclared manifest"):
+        seal.check()
+
+
+def test_drop_new_leaves_a_changed_or_missing_file_to_the_check(tmp_path: Path) -> None:
+    copy, seal = _sealed_copy(tmp_path)
+    _write(copy, "pkg/data.txt", "changed")
+    seal.drop_new(KEPT)
+    assert (copy / "pkg/data.txt").read_text(encoding="utf-8") == "changed"
+    with pytest.raises(DriftError, match="changed or missing: pkg/data.txt"):
+        seal.check()
+
+
+def test_drop_new_does_not_follow_a_sealed_folder_that_became_a_link(tmp_path: Path) -> None:
+    copy, seal = _sealed_copy(tmp_path)
+    (copy / "pkg").rename(tmp_path / "moved")
+    os.symlink(tmp_path / "outside", copy / "pkg")
+    seal.drop_new(KEPT)
+    assert (tmp_path / "outside/live.txt").read_text(encoding="utf-8") == "live"
+    with pytest.raises(DriftError, match="changed or missing: pkg"):
+        seal.check()
+
+def test_drop_new_does_not_follow_a_copy_that_became_a_link(tmp_path: Path) -> None:
+    copy, seal = _sealed_copy(tmp_path)
+    copy.rename(tmp_path / "moved")
+    os.symlink(tmp_path / "outside", copy)
+    seal.drop_new(KEPT)
+    assert (tmp_path / "outside/live.txt").read_text(encoding="utf-8") == "live"
+    with pytest.raises(DriftError):
+        seal.check()
+
+def test_drop_new_removes_a_read_only_folder(tmp_path: Path) -> None:
+    copy, seal = _sealed_copy(tmp_path)
+    _write(copy, "new/deep/stuck.txt", "x")
+    (copy / "new/deep").chmod(0o000)
+    (copy / "new").chmod(0o500)
+    seal.drop_new(KEPT)
+    seal.check()
+    assert not (copy / "new").exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores folder permissions")
+@pytest.mark.parametrize("name, mode, reason", [
+    ("pkg", 0o300, "Permission denied"),
+    ("pkg", 0o500, "undeclared manifest entry: pkg/stuck.txt"),
+    ("pkg", 0o000, "Permission denied"),
+])
+def test_drop_new_leaves_what_it_cannot_remove_to_the_check(tmp_path: Path, name: str, mode: int, reason: str) -> None:
+    copy, seal = _sealed_copy(tmp_path)
+    _write(copy, f"{name}/stuck.txt", "x")
+    (copy / name).chmod(mode)
+    try:
+        seal.drop_new(KEPT)
+        with pytest.raises(DriftError, match=reason):
+            seal.check()
+    finally:
+        (copy / name).chmod(0o700)

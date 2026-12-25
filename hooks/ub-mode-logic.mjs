@@ -7,6 +7,7 @@
 export const DIR_NAME = 'ub-mode'
 export const STATE_VERSION = 1
 export const RECEIPT_VERSION = 1
+export const ACCEPTED_VERSION = 1
 // $.process.run stops a child after 10 minutes at most, and that is the bound on one whole gate run: a
 // longer run ends as "did not finish", never as a pass. --seconds bounds each adapter launch on its own;
 // the mutation sweep is a single launch and usually the longest, so it gets most of the budget (a value
@@ -24,7 +25,14 @@ export const MAX_MESSAGE_CHARS = 3500
 // Blocks on one unchanged tree before a Stop is let through unverified (no receipt, so commit and push
 // stay refused). Without it a red tree the model cannot change would burn turns up to the host cap.
 export const MAX_UNCHANGED_BLOCKS = 3
+// A preflight check that ran out of time (TimeLimit in scripts/ub_gates/preflight.py) judged nothing, so the gates are tried
+// again. This is the pause before that: a stop within it gets the kept result, because a try at once would meet the same
+// busy machine; a later stop runs them again, whichever agent got that result. The block asks for a sleep of this
+// length, and the Bash tool ends a command after 120 s by default.
+export const LATE_KEEP_MS = 100000
+const TIME_LIMIT = 'time limit: '
 export const GUARDED_GIT = ['commit', 'push']
+export const ACCEPT_VERB = 'accept-removed'
 export const GRANT_FLAGS = [
   '--allow-project-python',
   '--allow-collection',
@@ -33,7 +41,7 @@ export const GRANT_FLAGS = [
   '--allow-mutation-sweep',
 ]
 export const KEY_ARGV = ['python3', '-I', '-c', 'import secrets; print(secrets.token_hex(32))']
-export const USAGE = 'usage: /ub-mode enable [<absolute tool folder>] | /ub-mode disable | /ub-mode status'
+export const USAGE = 'usage: /ub-mode enable [<absolute tool folder>] | /ub-mode disable | /ub-mode status | /ub-mode accept-removed <test file>'
 
 const STATUSES = ['PASS', 'FAIL', 'INCOMPLETE', 'NOT_APPLICABLE']
 // The adapter's own map (verdict.exit_code): a report whose exit code disagrees is not trusted.
@@ -193,6 +201,7 @@ export function projectPaths(dataDir, root) {
     tmp: `${base}/tmp`,
     state: `${dir}/state.json`,
     receipt: `${dir}/receipt.json`,
+    accepted: `${dir}/accepted.json`,
     lock: `${dir}/run.lock`,
     report: `${dir}/last-report.json`,
   }
@@ -314,9 +323,56 @@ export function receiptCurrent(receipt, { root, tree, head, baseIsAncestor }) {
   return { current: true, reason: '' }
 }
 
+// ---------------------------------------------------------------- test removals the owner accepted (sealed)
+
+function acceptedMessage(a) {
+  return ['ub-mode-accepted', a.v, a.root, JSON.stringify(a.items), a.at].join('\n')
+}
+
+export function sealAccepted({ root, items, at }, key) {
+  const a = { v: ACCEPTED_VERSION, root, items: items.map(({ path, blob }) => ({ path, blob })), at }
+  return JSON.stringify({ ...a, mac: hmacHex(key, acceptedMessage(a)) }, null, 2) + '\n'
+}
+
+/** The accepted removals, [] for a file that is missing or not ours: a doubt means the owner is asked again. */
+export function readAccepted(text, key, root) {
+  const parsed = parseJson(text)
+  const a = parsed ? parsed.value : null
+  if (!isRecord(a) || !Array.isArray(a.items) || a.root !== root || !isKey(key)) return [] // ubs:ignore[javascript.ctcompare.unsafe_secret_compare] folder path; the seal goes through sameText
+  return sameText(a.mac, hmacHex(key, acceptedMessage(a))) ? a.items : []
+}
+
+const sameRemoval = (a, b) => a.path === b.path && a.blob === b.blob // ubs:ignore[javascript.ctcompare.unsafe_secret_compare] path and git content id, not secrets
+
+/**
+ * The removed paths whose every removed content the owner accepted. Why the content id and not the path alone:
+ * a test that came back with other content and is removed again is a new removal.
+ */
+export function acceptedPaths(removed, items) {
+  const open = removed.filter((r) => !items.some((i) => sameRemoval(i, r))).map((r) => r.path)
+  return uniquePaths(removed).filter((path) => !open.includes(path))
+}
+
+/** The items to keep after accepting one path: that path's removals plus the earlier ones still removed. */
+export function acceptItems(removed, items, path) {
+  return removed.filter((r) => r.path === path || items.some((i) => sameRemoval(i, r))) // ubs:ignore[javascript.ctcompare.unsafe_secret_compare] file path, not a secret
+}
+
+export function uniquePaths(removed) {
+  return [...new Set(removed.map((r) => r.path))].sort()
+}
+
+/** True for a removed path that waits for the owner. The same rule as scripts/ub_gates/classify.py refused(). */
+export function isTestPath(path) {
+  const parts = path.split('/')
+  const name = parts[parts.length - 1]
+  if (name === 'conftest.py' || name.endsWith('_test.py') || (name.startsWith('test_') && name.endsWith('.py'))) return true
+  return ['test', 'tests', 'spec', 'specs', '__tests__'].includes(parts[0]) || (parts[0] === 'src' && ['test', 'tests'].includes(parts[1]))
+}
+
 // ---------------------------------------------------------------- git output
 
-/** Paths `git status --porcelain=v1 -z -uall` reports as added, modified, renamed or untracked (as preflight.changed_files). */
+/** Paths `git status --porcelain=v1 -z -uall` reports as added, modified, renamed or untracked (as preflight.git_changes). */
 export function parsePorcelainZ(stdout) {
   const entries = String(stdout).split('\0')
   const paths = new Set()
@@ -340,9 +396,11 @@ export function changeKind(paths) {
 
 // ---------------------------------------------------------------- adapter and tool check
 
-export function adapterArgv(python, root, toolsRoot, extraChanged = []) {
+export function adapterArgv(python, root, toolsRoot, extraChanged = [], removals = { paths: [], accepted: [] }) {
   const extra = []
   for (const path of extraChanged) extra.push('--changed', path)
+  for (const path of removals.paths) extra.push('--removed', path)
+  for (const path of removals.accepted) extra.push('--accept-removed', path)
   return [
     python, '-B', '-m', 'scripts.ub_gates.adapter',
     '--root', root, '--tools-root', toolsRoot, '--changed-from-git', ...extra,
@@ -357,6 +415,16 @@ export function toolPython(toolsRoot) {
 /** Paths of `git diff --name-only -z` output. */
 export function parseNameZ(stdout) {
   return [...new Set(String(stdout).split('\0').filter(Boolean))].sort()
+}
+
+/** { path, blob } of each Python file `git diff --raw -z --no-abbrev --diff-filter=D` names; blob is the removed content. */
+export function parseRemovedZ(stdout) {
+  const fields = String(stdout).split('\0')
+  const out = []
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    if (fields[i + 1].endsWith('.py')) out.push({ path: fields[i + 1], blob: fields[i].split(' ')[2] })
+  }
+  return out
 }
 
 export function toolCheckArgv(toolsRoot) {
@@ -418,15 +486,20 @@ export function summarizeReport(report) {
   return lines.map((l) => (l.startsWith('  ') ? '  ' + clean(l) : clean(l)))
 }
 
+/** A ps or git that hung: Python names the whole command twice before it says so, and a line is cut at 400 characters. */
+function shortHang(reason) {
+  return reason.replace(/((?:process snapshot|project inventory) failed: ).*: Command '.*' (timed out after \d+ seconds)$/, '$1$2')
+}
+
 function preflightLines(report) {
   const pre = report && typeof report.preflight === 'object' && report.preflight ? report.preflight : {}
   if (!pre.status || pre.status === 'PASS') return []
-  return list(pre.reasons).slice(0, 5).map((r) => `preflight ${pre.status}: ${r}`)
+  return list(pre.reasons).slice(0, 5).map((r) => `preflight ${pre.status}: ${shortHang(r)}`)
 }
 
 function gateLines(name, g) {
   if (!isRecord(g) || g.status === 'PASS' || g.status === 'NOT_APPLICABLE') return []
-  const reasons = list(g.reasons)
+  const reasons = list(g.reasons).map(shortHang)
   const head = reasons.length === 0 ? [`${GATE_NAMES[name]} ${g.status}`] : []
   const why = reasons.slice(0, 6).map((r) => `${GATE_NAMES[name]} ${g.status}: ${r}`)
   return head.concat(why, detailLines(name, g.details).map((d) => `  ${d}`))
@@ -441,8 +514,20 @@ export function interpretAdapter(run) {
   const got = adapterReport(run)
   if (got.error !== undefined) return { kind: 'unavailable', verdict: 'UNAVAILABLE', lines: [got.error], digest: '' }
   const report = got.report
+  const digest = sha256Hex(run.stdout)
+  const unaccepted = list(report.removed_unaccepted)
+  if (unaccepted.length > 0) return { kind: 'removed', verdict: report.verdict, lines: unaccepted, digest }
+  const late = lateReason(report)
+  if (late) return { kind: 'unavailable', verdict: report.verdict, lines: [late], digest, late: true }
   const kind = run.exitCode === 0 ? 'pass' : report.verdict === 'FAIL' ? 'fail' : 'incomplete'
-  return { kind, verdict: report.verdict, lines: summarizeReport(report), digest: sha256Hex(run.stdout) }
+  return { kind, verdict: report.verdict, lines: summarizeReport(report), digest }
+}
+
+/** The time limit that ended the preflight, or ''. The adapter puts its own words in front of an error of the preflight. */
+function lateReason(report) {
+  const reasons = isRecord(report.preflight) && report.verdict === 'INCOMPLETE' ? list(report.preflight.reasons) : []
+  const reason = reasons.length === 1 ? reasons[0].replace(/^preflight evidence failed: /, '') : ''
+  return reason.startsWith(TIME_LIMIT) ? clean(reason) : ''
 }
 
 /** { report } when the run left a parsed report whose verdict matches its exit code, else { error } with the reason. */
@@ -463,7 +548,9 @@ export function interpretToolCheck(run) {
   const parsed = parseJson(run.stdout)
   const data = parsed ? parsed.value : null
   if (run.exitCode === 0 && data && data.ok === true) return { ok: true, reasons: [] }
-  return { ok: false, reasons: toolCheckReasons(run, data).slice(0, 5).map(clean) }
+  const reasons = toolCheckReasons(run, data).slice(0, 5).map(clean)
+  const late = reasons.length === 1 && reasons[0].startsWith(TIME_LIMIT)
+  return late ? { ok: false, reasons, late } : { ok: false, reasons }
 }
 
 function toolCheckReasons(run, data) {
@@ -491,20 +578,27 @@ export function lockInfo(text, now) {
   return { expired: true, owner: '', startedAt: 0 }
 }
 
-/** Blocks in a row on one tree: the count goes on while the tree is the same and starts again at 1 when it changes. */
-export function nextBlockCount(entry, tree) {
-  return entry && entry.tree === tree ? entry.count + 1 : 1
+/**
+ * The blocks of one agent on one tree, counted per kind and started again when the tree changes. Why per kind: a run
+ * that could not start, three times, must not let the stop go before the agent has read a red result.
+ */
+export function nextBlocks(entry, tree, kind) {
+  const counts = entry && entry.tree === tree ? entry.counts : {}
+  return { tree, counts: { ...counts, [kind]: (counts[kind] || 0) + 1 } }
 }
 
 // ---------------------------------------------------------------- the /ub-mode command
 
 export function parseArgs(args) {
-  const words = String(args || '').trim().split(/\s+/).filter(Boolean)
+  const text = String(args || '').trim()
+  const words = text.split(/\s+/).filter(Boolean)
   const [verb, ...rest] = words
   if (!verb) return { action: 'status' }
   const bare = rest.length === 0 ? bareAction(verb) : null
   if (bare) return bare
   if (verb === 'enable') return enableWithFolder(rest)
+  // The rest of the line is one path, spaces included.
+  if (verb === ACCEPT_VERB && rest.length > 0) return { action: ACCEPT_VERB, path: text.slice(verb.length).trim().replace(/^(?:\.\/)+/, '') }
   return { action: 'usage', error: `unknown argument: ${clean(words.join(' '))}` }
 }
 
@@ -528,6 +622,16 @@ export function canToggle(originKind) {
 
 export function canReadStatus(originKind) {
   return originKind === 'composer' || originKind === 'bridge' || originKind === 'sdk'
+}
+
+const PERSON_KINDS = ['composer', 'bridge', 'sdk', 'channel', 'slack-ping', 'auto-continuation', 'unclassified']
+
+/**
+ * True for a prompt that a person may have started. A prompt with no origin the host can name counts, unless the host marks
+ * it as its own notice (isMeta): to tell an agent once too often is the safer mistake.
+ */
+export function mayBeFromPerson(e) {
+  return !e.isMeta && PERSON_KINDS.includes(e.origin?.kind || 'unclassified')
 }
 
 // ---------------------------------------------------------------- Bash commands that commit or push
@@ -707,35 +811,120 @@ export function guardText(e) {
 
 // ---------------------------------------------------------------- texts
 
-export function clip(text) {
+export function clip(text, max = MAX_MESSAGE_CHARS) {
   const s = String(text)
-  return s.length > MAX_MESSAGE_CHARS ? s.slice(0, MAX_MESSAGE_CHARS - 3) + '...' : s
+  return s.length > max ? s.slice(0, max - 3) + '...' : s
 }
 
-const FIX_HINT =
-  'Fix the code or its tests so that all three gates pass, then end your turn again: the gates rerun by themselves. ' +
-  'Do not edit the ub-mode state or receipt files and do not try to turn ub-mode off; only the owner can.'
+const FIX_HINT = 'Fix the code or its tests so that all three gates pass, then end your turn again: the gates rerun by themselves. '
+/** For a gate that was stopped at its limit: it found no fault, and 'fix the tests' would invite an agent to weaken them. */
+const TIME_HINT =
+  'A time limit stopped a gate, so that gate gave no verdict on the code: the machine may be too busy or the tests too slow. ' +
+  'Do not shorten, skip or remove a test to get through. Tell the owner, who can type /ub-mode enable to have this work tree tried again, then end your turn. '
+/** For a repository inside the project: 'fix the code' would invite an agent to delete a subagent's work. */
+const NESTED_HINT =
+  'A folder with its own git repository lies in the project, for example the worktree of a subagent, and the gates cannot check it. ' +
+  'Do not delete it: its work may not be merged. If it is under .claude/worktrees/, add the line .claude/worktrees/ to .gitignore; for any other folder ask the owner. Then end your turn again. '
+const KEEP_HINT = 'Do not edit the ub-mode state or receipt files and do not try to turn ub-mode off; only the owner can.'
+// The runner's own words for such a stop (adapter.py, gate3.py, and those of shortHang) right behind the status. What a
+// test of the project printed stands further back in a line, so 'timed out' there does not count.
+const STOPPED = / INCOMPLETE: (?:[\w ]+: )?(?:timed out after \d+ s;|baseline timed out:|(?:scan|sweep): timed out$|[\w ]+ failed \(exit -?\d+, timeout=True\)|(?:process snapshot|project inventory) failed: timed out after \d+ seconds$)/
+// git lists a repository inside the project as one path with a slash at its end, and the runner takes files only.
+const NESTED = / INCOMPLETE: (?:[\w ]+: )?changed path is not a regular file: .*\/$/
+
+// Gate 3 says this whenever gate 1 left no coverage, so it adds nothing to the reason of gate 1.
+const NO_COVERAGE = 'verified fresh coverage is required for --use-existing-coverage'
+
+/** What to do about a red report: a time limit and a repository inside the project have a hint of their own, every other reason is a fault to fix. */
+function advice(lines) {
+  const reasons = lines.filter((l) => !l.startsWith('  ') && !l.endsWith(NO_COVERAGE))
+  const stopped = reasons.filter((l) => STOPPED.test(l)).length
+  const nested = reasons.filter((l) => NESTED.test(l)).length
+  const faults = reasons.length - stopped - nested
+  return (stopped > 0 ? TIME_HINT : '') + (nested > 0 ? NESTED_HINT : '') + (faults > 0 || reasons.length === 0 ? FIX_HINT : '') + KEEP_HINT
+}
 
 export function blockMessage({ verdict, lines, cached }) {
   const head = cached
     ? `ub-mode: the UB gates are still ${verdict} for this unchanged work tree (result of the last run; nothing was rerun).`
     : `ub-mode: the UB gates did not pass for the current work tree (verdict ${verdict}).`
-  return clip([head, ...lines.map((l) => (l.startsWith('  ') ? `  ${l.trim()}` : `- ${l}`)), FIX_HINT].join('\n'))
+  const what = [head, ...lines.map((l) => (l.startsWith('  ') ? `  ${l.trim()}` : `- ${l}`))].join('\n')
+  const todo = advice(lines)
+  // Only the reasons are cut: a block that does not say what clears it leaves the agent guessing.
+  return `${clip(what, MAX_MESSAGE_CHARS - todo.length - 1)}\n${todo}`
 }
 
 /** The message for a red result kept from the last run on this tree: a gate verdict, or a run that could not finish. */
 export function cachedMessage(red) {
+  if (red.kind === 'removed') return removedMessage(red.lines)
+  if (red.late) return lateMessage([...red.lines, `result of the last run, less than ${LATE_KEEP_MS / 1000} s ago; nothing was rerun`])
   return red.kind === 'unavailable'
-    ? unavailableMessage([...red.lines, 'result of the last run on this unchanged work tree; nothing was rerun'])
+    ? unavailableMessage([...red.lines, 'result of the last run on this unchanged work tree; nothing was rerun'], red.remedy)
     : blockMessage({ verdict: red.verdict, lines: red.lines, cached: true })
 }
 
-export function unavailableMessage(lines) {
+/** Why its own text: no code change clears this block, only the file coming back or the owner's word. */
+export function removedMessage(paths) {
   return clip([
-    'ub-mode: the UB gates could not run, so this work tree is not verified and no receipt was written.',
-    ...lines.map((l) => `- ${clean(l)}`),
-    'This is not something a code change fixes: tell the owner (the tool folder is built and checked by the ub-setup skill), then end your turn.',
+    'ub-mode: test files were removed and the owner has not accepted that, so the gates did not run and no receipt was written.',
+    ...paths.map((p) => `- ${clean(p)}`),
+    'Put each file back, or tell the owner why it had to go: only they can accept a removal, by typing one line per file:',
+    ...paths.map((p) => `  /ub-mode ${ACCEPT_VERB} ${clean(p)}`),
+    'Then end your turn again. A renamed test file counts as removed under its old name.',
   ].join('\n'))
+}
+
+/** left: the removed test files that still wait for the owner. */
+export function acceptedText(path, left, enabled) {
+  const more = left.length > 0 ? ` Still waiting for you: ${left.map(clean).join(', ')}.` : ''
+  const next = enabled ? 'Every other change is still gated; the next stop reruns the gates.' : 'ub-mode is OFF here, so nothing is gated until you type /ub-mode enable.'
+  return `ub-mode: removal of ${clean(path)} accepted. ${next}${more}`
+}
+
+export function notATestText(path) {
+  return `ub-mode: ${clean(path)} is not a test file, so its removal needs no acceptance: the tests that are left check it. Nothing changed.`
+}
+
+export function notRemovedText(path, paths) {
+  return [
+    `ub-mode: ${clean(path)} is not a removed Python file of this project (give the path from the project root). Nothing changed.`,
+    paths.length > 0 ? `Removed Python files: ${paths.map(clean).join(', ')}.` : 'No Python file is removed.',
+  ].join(' ')
+}
+
+const TOOLS_REMEDY = 'they build and check the tool folder with /ub-setup'
+/** For a run that did not finish: the tool folder was proven right before it, so building it again is not the first thing to try. */
+export const RUN_REMEDY = `after a time limit the machine was too busy or the project tests are too slow for ${RUN_TIMEOUT_MS / 60000} minutes, and typing /ub-mode enable lets the next stop try this work tree again; otherwise they check the tool folder with /ub-setup`
+
+/** A block for a tree nothing could judge: what happened, the reasons, what to do. */
+function unjudgedText(head, lines, advice) {
+  return clip([head, ...lines.map((l) => `- ${clean(l)}`), advice].join('\n'))
+}
+
+/** remedy: what the owner can do about it, in words that fit after "tell the owner". */
+export function unavailableMessage(lines, remedy = TOOLS_REMEDY) {
+  return unjudgedText(
+    'ub-mode: the UB gates could not run, so this work tree is not verified and no receipt was written.',
+    lines,
+    `This is not something a code change fixes: tell the owner (${remedy}), then end your turn.`,
+  )
+}
+
+/** Why its own text: neither the code nor the tool folder was found at fault, so no fix and no /ub-setup is asked for. */
+export function lateMessage(lines) {
+  return unjudgedText(
+    'ub-mode: a check before the gates ran out of time, so nothing was judged, this work tree is not verified and no receipt was written.',
+    lines,
+    `The machine may be busy. Run the Bash command \`sleep ${LATE_KEEP_MS / 1000}\`, then end your turn again: the gates are then tried again. If this block stays, tell the owner.`,
+  )
+}
+
+/** The block for a lock file that is not that of a live run and cannot be used. /ub-setup never touches that file. */
+export function lockMessage(path, error) {
+  // The folder comes first: the toggle state lives there too, so on a full disk /ub-mode disable fails as well. Disable
+  // comes before the removal: without it another session could take a fresh lock during the wait, and lose it.
+  const remedy = `they make room on the disk or repair the permissions of that folder; if the block stays, they type /ub-mode disable, wait ${LOCK_TTL_MS / 60000} minutes, remove that file from a terminal if it is there and type /ub-mode enable; if disable fails, they turn the plugin off in /plugin until the folder is repaired; nothing is checked while it is off, so no commit or push in between`
+  return unavailableMessage([`the gate lock ${path} is unusable: ${error}`], remedy)
 }
 
 export function busyMessage(startedAt, now) {
@@ -744,7 +933,7 @@ export function busyMessage(startedAt, now) {
 }
 
 export function treeChangedMessage() {
-  return 'ub-mode: the work tree changed while the gates ran, so their result does not cover it and no receipt was written. End your turn again to rerun the gates on the current tree.'
+  return 'ub-mode: the work tree changed before the gates were done, so no result covers it and no receipt was written. End your turn again to run the gates on the current tree.'
 }
 
 export function failedHookMessage(error) {
@@ -778,10 +967,19 @@ export function releaseNote(count) {
   return `stop let through after ${count} blocks on an unchanged work tree: NOT verified, no receipt, so git commit and git push stay refused.`
 }
 
+const UNVERIFIED = 'ub-mode: NOT VERIFIED. No passed gate result covers the work of this subagent, so treat its report as unchecked.'
+const OLD_TEXT = 'ub-mode: OLD TEXT. This subagent was blocked after it wrote this report and did not hand in a new one, so the report can miss what changed since.'
+
+/** The text of a subagent's report as its parent gets it. passed: its last stop met the gates. refused: a stop with this text was blocked. */
+export function markedReport(text, { passed, refused }) {
+  const lines = [...(passed ? [] : [UNVERIFIED]), ...(refused ? [OLD_TEXT] : [])]
+  return lines.length > 0 ? `${lines.join('\n')}\n\n${text}` : text
+}
+
 export function refusedText(action, originKind) {
   return action === 'status'
     ? `ub-mode: status refused for a request from ${clean(originKind)}.`
-    : `ub-mode: ${action} refused: only the person at this terminal can turn ub-mode on or off, by typing /ub-mode ${action} (this request came from ${clean(originKind)}). Nothing changed.`
+    : `ub-mode: ${action} refused: only the person at this terminal can do that, by typing /ub-mode ${action} (this request came from ${clean(originKind)}). Nothing changed.`
 }
 
 export function usageText(error) {
@@ -789,7 +987,8 @@ export function usageText(error) {
 }
 
 export function toolLine(tools, check) {
-  return check.ok ? `tool folder: ${tools} (proven)` : `tool folder: ${tools} (NOT proven: ${check.reasons.join('; ')}; build it with the ub-setup skill)`
+  if (check.late) return `tool folder: ${tools} (not checked: ${check.reasons.join('; ')}; ask again when the machine is less busy)`
+  return check.ok ? `tool folder: ${tools} (proven)` : `tool folder: ${tools} (NOT proven: ${check.reasons.join('; ')}; build it with /ub-setup)`
 }
 
 export function enableText({ root, already, tools, check }) {

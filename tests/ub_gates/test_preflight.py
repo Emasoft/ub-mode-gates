@@ -5,6 +5,7 @@ a real interpreter and a real failing start are exercised once each; everything 
 process layer (_run, _git, module_imports, _parses) and asserts the arguments and the handling.
 """
 
+import base64
 import copy
 import hashlib
 import os
@@ -19,7 +20,10 @@ from scripts.ub_gates import preflight
 
 NAMES = ("crapper", "dryer", "mutator")
 GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
-ENV_OK = {"pth": True, "no_customize": True, "isolated": True, "locked": True}
+ENV_OK = {
+    "pth": True, "no_customize": True, "isolated": True, "locked": True, "intact": True,
+    "listed_bad": None, "unlisted_bad": None,
+}
 # The dist-info folders of the two pins of tools/lock/requirements.lock.
 DIST_INFOS = ("tree_sitter-0.27.0.dist-info", "tree_sitter_language_pack-1.29.0.dist-info")
 
@@ -279,6 +283,11 @@ def test_check_source_that_does_not_parse():
     assert preflight.check(_facts(sources=[bad])) == ["x.py: does not parse with the project interpreter"]
 
 
+def test_check_a_file_of_another_language_is_named_as_such():
+    bad = _source(path="x.ts", parses=False)
+    assert preflight.check(_facts(sources=[bad])) == ["x.ts: does not parse as Python, and the gates judge Python only"]
+
+
 def test_check_source_under_skip_that_does_not_parse_has_two_reasons():
     bad = _source(path="venv/x.py", skip_part="venv", parses=False)
     assert preflight.check(_facts(sources=[bad])) == [
@@ -347,12 +356,58 @@ def test_run_without_env_passes_none(monkeypatch):
     assert seen["env"] is None
 
 
-def test_run_that_times_out_is_none(monkeypatch):
+def _out_of_time(monkeypatch):
+    """Every program these checks start runs into its time limit."""
+
     def fake(command, **kwargs):
         raise subprocess.TimeoutExpired(command, kwargs["timeout"])
 
     monkeypatch.setattr(subprocess, "run", fake)
-    assert preflight._run(["x"]) is None
+
+
+LATE_GIT = "time limit: git did not finish in 60 s"
+LATE_PYTHON = f"time limit: {Path(sys.executable).name} did not finish in 60 s"
+
+
+def test_run_that_times_out_names_the_program_and_no_argument(monkeypatch):
+    _out_of_time(monkeypatch)
+    with pytest.raises(preflight.TimeLimit) as error:
+        preflight._run(["/a/b/tool", "secret"])
+    assert str(error.value) == "time limit: tool did not finish in 60 s"
+
+
+def test_every_check_that_starts_a_program_reports_a_time_limit_as_one(monkeypatch, tmp_path):
+    """None of them may turn it into the fault it looks for: a missing module, a wrong clone, broken source."""
+    _out_of_time(monkeypatch)
+    (tmp_path / ".git").mkdir()
+    source = tmp_path / "a.py"
+    source.write_text("x = 1\n")
+    for reason, check in (
+        (LATE_GIT, lambda: preflight.clone_head(tmp_path)),
+        (LATE_GIT, lambda: preflight.clone_dirty(tmp_path)),
+        (LATE_PYTHON, lambda: preflight.module_imports(sys.executable, "json")),
+        (LATE_PYTHON, lambda: preflight.module_locations(sys.executable, "json")),
+        (LATE_PYTHON, lambda: preflight._parses(sys.executable, source)),
+    ):
+        with pytest.raises(preflight.TimeLimit) as error:
+            check()
+        assert str(error.value) == reason
+
+
+def test_git_status_out_of_time_is_no_unreadable_listing(monkeypatch, tmp_path):
+    _out_of_time(monkeypatch)
+    (tmp_path / ".git").mkdir()
+    with pytest.raises(preflight.TimeLimit) as error:
+        preflight.git_changes(tmp_path)
+    assert str(error.value) == LATE_GIT
+
+
+def test_tool_env_reasons_out_of_time_blames_no_tool(monkeypatch, tmp_path):
+    def late(*_args):
+        raise preflight.TimeLimit("time limit: x")
+
+    monkeypatch.setattr(preflight, "_tools_facts", late)
+    assert preflight.tool_env_reasons(tmp_path) == ["time limit: x"]
 
 
 @pytest.mark.parametrize(
@@ -585,6 +640,48 @@ def test_project_interpreter_is_not_resolved(tmp_path):
     (tmp_path / ".venv" / "bin").mkdir(parents=True)
     (tmp_path / ".venv" / "bin" / "python").symlink_to(tmp_path / "real")
     assert preflight.project_interpreter(tmp_path) == str(tmp_path / ".venv" / "bin" / "python")
+
+
+def _copy_with_paths(tmp_path, *lines, venv=".venv"):
+    """A project whose environment has these path file lines, and its work copy, which links that environment."""
+    site = tmp_path / "proj" / venv / "lib" / "python3.13" / "site-packages"
+    site.mkdir(parents=True)
+    (site / "own.pth").write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    copy_folder = tmp_path / "copy"
+    copy_folder.mkdir()
+    (copy_folder / venv).symlink_to(tmp_path / "proj" / venv)
+    return copy_folder
+
+
+@pytest.mark.parametrize("venv", [".venv", "venv"])
+def test_editable_folders_are_the_project_folders_on_the_import_path(tmp_path, venv):
+    root = tmp_path / "proj"
+    lines = [root / "src", f"{root / 'packages/one/src'}  ", root / "src"]
+    assert preflight.editable_folders(_copy_with_paths(tmp_path, *lines, venv=venv)) == ["src", "packages/one/src"]
+
+
+@pytest.mark.parametrize("line", ["{root}", "{root}/.venv/src/dep", "{root}-other/src", "/elsewhere/src", "src", "import own", "# note", ""])
+def test_editable_folders_leave_out_every_other_line(tmp_path, line):
+    assert preflight.editable_folders(_copy_with_paths(tmp_path, line.format(root=tmp_path / "proj"))) == []
+
+
+def test_editable_folders_of_a_project_reached_through_a_link(tmp_path):
+    folder = _copy_with_paths(tmp_path, tmp_path / "proj" / "src")
+    (tmp_path / "alias").symlink_to(tmp_path / "proj")
+    (folder / ".venv").unlink()
+    (folder / ".venv").symlink_to(tmp_path / "alias" / ".venv")
+    assert preflight.editable_folders(folder) == ["src"]
+
+
+def test_editable_folders_when_the_environment_is_kept_elsewhere(tmp_path):
+    folder = _copy_with_paths(tmp_path, tmp_path / "proj" / "src")
+    (tmp_path / "proj" / ".venv").rename(tmp_path / "shared-env")
+    (tmp_path / "proj" / ".venv").symlink_to(tmp_path / "shared-env")
+    assert preflight.editable_folders(folder) == ["src"]
+
+
+def test_editable_folders_without_a_linked_environment(tmp_path):
+    assert preflight.editable_folders(tmp_path) == []
 
 
 def test_pytest_project_empty_folder_is_not(tmp_path):
@@ -902,25 +999,37 @@ def test_collect_of_an_empty_project_has_no_interpreter_and_imports_nothing(tmp_
     assert facts["grammar"] == {"expected": {}, "actual": {}}
 
 
-def test_changed_files_lists_untracked_and_staged_and_none_without_git(tmp_path):
+def test_git_changes_lists_untracked_and_staged_and_none_without_git(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     (repo / "a b.py").write_text("x = 1\n")
     (repo / "c.py").write_text("y = 2\n")
     subprocess.run(["git", f"--git-dir={repo / '.git'}", f"--work-tree={repo}", "add", "c.py"], check=True)
-    assert preflight.changed_files(repo) == ["a b.py", "c.py"]
-    assert preflight.changed_files(tmp_path) is None
+    assert preflight.git_changes(repo) == (["a b.py", "c.py"], [])
+    assert preflight.git_changes(tmp_path) is None
 
 
-def test_changed_files_names_only_the_new_path_of_a_rename_or_copy(monkeypatch):
+def test_git_changes_names_the_old_path_of_a_rename_as_gone_and_not_of_a_copy(monkeypatch):
     _fake_git(monkeypatch, _done(0, "R  new.py\0old.py\0C  c.py\0o.py\0"))
-    assert preflight.changed_files("repo") == ["c.py", "new.py"]
+    assert preflight.git_changes("repo") == (["c.py", "new.py"], ["old.py"])
 
 
-def test_changed_files_reads_a_last_entry_with_no_closing_nul(monkeypatch):
+def test_git_changes_reads_a_last_entry_with_no_closing_nul(monkeypatch):
     _fake_git(monkeypatch, _done(0, "?? a.py"))
-    assert preflight.changed_files("repo") == ["a.py"]
+    assert preflight.git_changes("repo") == (["a.py"], [])
+
+
+@pytest.mark.parametrize("stdout, expected", [
+    pytest.param(" D a.py\0D  b.py\0", ([], ["a.py", "b.py"]), id="deleted, unstaged and staged"),
+    pytest.param("AD never.py\0", ([], []), id="added and deleted again was never in HEAD"),
+    pytest.param("RD new.py\0old.py\0", ([], ["old.py"]), id="renamed, then the new file deleted"),
+    pytest.param("CD copy.py\0o.py\0", ([], []), id="copied, then the copy deleted"),
+    pytest.param("D  a.py\0?? a.py\0", (["a.py"], []), id="only untracked, the file is still there"),
+])
+def test_git_changes_names_what_is_gone_from_head(monkeypatch, stdout, expected):
+    _fake_git(monkeypatch, _done(0, stdout))
+    assert preflight.git_changes("repo") == expected
 
 
 def test_tool_env_reasons_joins_the_tool_and_grammar_reasons_for_the_resolved_root(tmp_path, monkeypatch):
@@ -1119,6 +1228,21 @@ def test_tool_env_reasons_names_a_redirected_module_and_skips_its_import(tmp_pat
 # ---- tool environment: plain file reads before the tool interpreter is launched
 
 
+def _record_hash(data):
+    return "sha256=" + base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode("ascii").rstrip("=")
+
+
+def _install(site, dist_info, files):
+    """One installed distribution: its files, and a RECORD that lists each with its sha256 and itself without."""
+    rows = []
+    for relative, data in files.items():
+        (site / relative).parent.mkdir(parents=True, exist_ok=True)
+        (site / relative).write_bytes(data)
+        rows.append(f"{relative},{_record_hash(data)},{len(data)}")
+    (site / dist_info).mkdir(exist_ok=True)
+    (site / dist_info / "RECORD").write_text("\n".join([*rows, f"{dist_info}/RECORD,,"]) + "\n", encoding="utf-8")
+
+
 def _env(root, pth_root=None, cfg="include-system-site-packages = false\n"):
     """A tool environment as setup_tools writes it; pth_root names the tool root written in the .pth."""
     site = root / "envs" / "ub" / "lib" / "python3.13" / "site-packages"
@@ -1127,7 +1251,8 @@ def _env(root, pth_root=None, cfg="include-system-site-packages = false\n"):
     (site / "ub-tools.pth").write_text("\n".join(lines) + "\n", encoding="utf-8")
     (root / "envs" / "ub" / "pyvenv.cfg").write_text(cfg, encoding="utf-8")
     for name in DIST_INFOS:
-        (site / name).mkdir()
+        package = name.partition("-")[0]
+        _install(site, name, {f"{package}/__init__.py": b"x = 1\n", f"{name}/METADATA": package.encode() + b"\n"})
     return site
 
 
@@ -1137,7 +1262,17 @@ def test_env_reasons_name_every_fact_that_fails_or_is_missing():
     assert preflight._env_reasons({**ENV_OK, "no_customize": False}) == [preflight.ENV_REASONS["no_customize"]]
 
 
-@pytest.mark.parametrize("key", ["pth", "no_customize", "isolated", "locked"])
+def test_env_reasons_name_the_damaged_file_and_a_listed_one_first():
+    listed = {**ENV_OK, "intact": False, "listed_bad": "a/b.py"}
+    unlisted = {**ENV_OK, "intact": False, "unlisted_bad": "c.py"}
+    assert preflight._env_reasons(listed) == [preflight.INTACT_LISTED.format("a/b.py")]
+    assert preflight._env_reasons(unlisted) == [preflight.INTACT_UNLISTED.format("c.py")]
+    assert preflight._env_reasons({**unlisted, "listed_bad": "a/b.py"}) == [preflight.INTACT_LISTED.format("a/b.py")]
+    assert "a/b.py" in preflight.INTACT_LISTED.format("a/b.py") and "/ub-setup" in preflight.INTACT_LISTED
+    assert "move envs/ub" in preflight.INTACT_UNLISTED
+
+
+@pytest.mark.parametrize("key", ["pth", "no_customize", "isolated", "locked", "intact"])
 def test_check_reports_each_tool_env_fact(key):
     assert preflight.check(_facts(tool_env={**ENV_OK, key: False})) == [preflight.ENV_REASONS[key]]
 
@@ -1164,7 +1299,10 @@ def test_tool_env_facts_accept_a_symlinked_tool_root_on_both_sides(tmp_path):
 
 
 def test_tool_env_facts_of_an_empty_folder_fail_all(tmp_path):
-    assert preflight.tool_env_facts(tmp_path) == {"pth": False, "no_customize": False, "isolated": False, "locked": False}
+    assert preflight.tool_env_facts(tmp_path) == {
+        "pth": False, "no_customize": False, "isolated": False, "locked": False, "intact": False,
+        "listed_bad": None, "unlisted_bad": None,
+    }
 
 
 def test_tool_env_facts_with_two_site_packages_folders_fail(tmp_path):
@@ -1281,7 +1419,7 @@ def test_packages_locked_compares_names_the_way_dist_info_spells_them(tmp_path):
     [
         lambda site: (site / DIST_INFOS[0]).rename(site / "tree_sitter-0.26.0.dist-info"),
         lambda site: (site / "pip-25.0.dist-info").mkdir(),
-        lambda site: (site / DIST_INFOS[1]).rmdir(),
+        lambda site: shutil.rmtree(site / DIST_INFOS[1]),
     ],
     ids=["wrong-version", "extra-package", "missing-package"],
 )
@@ -1307,6 +1445,140 @@ def test_packages_locked_with_an_unreadable_site_folder_fail(tmp_path):
     assert preflight.packages_locked(tmp_path / "absent") is False
 
 
+# ---- tool environment: installed files against the RECORD of their package
+
+
+def test_files_intact_of_a_clean_folder_is_none_twice(tmp_path):
+    assert preflight.files_intact(_env(tmp_path)) == (None, None)
+
+
+def test_files_intact_reads_the_hash_the_way_record_writes_it(tmp_path):
+    # The RECORD row of an empty file in a real uv install: urlsafe base64 of the sha256, padding cut.
+    site = _env(tmp_path)
+    (site / "a-1.dist-info").mkdir()
+    (site / "a-1.dist-info" / "REQUESTED").write_bytes(b"")
+    (site / "a-1.dist-info" / "RECORD").write_text(
+        "a-1.dist-info/REQUESTED,sha256=47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU,0\na-1.dist-info/RECORD,,\n"
+    )
+    assert preflight.files_intact(site) == (None, None)
+
+
+def test_files_intact_names_a_changed_file(tmp_path):
+    site = _env(tmp_path)
+    (site / "tree_sitter" / "__init__.py").write_bytes(b"x = 2\n")
+    assert preflight.files_intact(site) == ("tree_sitter/__init__.py", None)
+
+
+def test_files_intact_names_a_lost_file(tmp_path):
+    site = _env(tmp_path)
+    (site / "tree_sitter_language_pack" / "__init__.py").unlink()
+    assert preflight.files_intact(site) == ("tree_sitter_language_pack/__init__.py", None)
+
+
+def test_files_intact_names_an_added_file(tmp_path):
+    site = _env(tmp_path)
+    (site / "tree_sitter" / "extra.py").write_text("x = 1\n")
+    assert preflight.files_intact(site) == (None, "tree_sitter/extra.py")
+
+
+def test_files_intact_names_an_unlisted_symlinked_folder_and_does_not_enter_it(tmp_path):
+    site = _env(tmp_path)
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "inner.py").write_text("x = 1\n")
+    (site / "linked").symlink_to(tmp_path / "elsewhere")
+    assert preflight.files_intact(site) == (None, "linked")
+
+
+def test_files_intact_counts_a_row_without_a_hash_as_listed(tmp_path):
+    site = _env(tmp_path)
+    (site / "tree_sitter" / "unhashed.py").write_text("anything\n")
+    with (site / DIST_INFOS[0] / "RECORD").open("a", encoding="utf-8") as record:
+        record.write("tree_sitter/unhashed.py,,\n")
+    assert preflight.files_intact(site) == (None, None)
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        lambda record: record.unlink(),
+        lambda record: record.unlink() or record.mkdir(),
+        lambda record: record.write_bytes(b"\xff\xfe,\n"),
+    ],
+    ids=["missing", "folder", "not-utf8"],
+)
+def test_files_intact_names_a_record_that_cannot_be_read(tmp_path, spoil):
+    site = _env(tmp_path)
+    spoil(site / DIST_INFOS[1] / "RECORD")
+    assert preflight.files_intact(site) == (f"{DIST_INFOS[1]}/RECORD", "tree_sitter_language_pack/__init__.py")
+
+
+def test_files_intact_accepts_ds_store_and_pycache_and_the_root_pth(tmp_path):
+    site = _env(tmp_path)
+    (site / ".DS_Store").write_bytes(b"x")
+    (site / "tree_sitter" / ".DS_Store").write_bytes(b"x")
+    (site / "tree_sitter" / "__pycache__" / "deep").mkdir(parents=True)
+    (site / "tree_sitter" / "__pycache__" / "__init__.cpython-313.pyc").write_bytes(b"x")
+    (site / "tree_sitter" / "__pycache__" / "deep" / "x.pyc").write_bytes(b"x")
+    assert preflight.files_intact(site) == (None, None)
+
+
+def test_files_intact_exempts_the_pth_only_at_the_site_root(tmp_path):
+    site = _env(tmp_path)
+    (site / "tree_sitter" / "ub-tools.pth").write_text("x\n")
+    assert preflight.files_intact(site) == (None, "tree_sitter/ub-tools.pth")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can list a folder with no permissions")
+def test_files_intact_names_a_folder_that_cannot_be_listed(tmp_path):
+    site = _env(tmp_path)
+    hidden = site / "hidden"
+    hidden.mkdir()
+    (hidden / "inner.py").write_text("x = 1\n")
+    hidden.chmod(0)
+    try:
+        assert preflight.files_intact(site) == (None, "hidden")
+    finally:
+        hidden.chmod(0o755)
+
+
+def test_files_intact_of_a_site_that_cannot_be_listed(tmp_path):
+    assert preflight.files_intact(tmp_path / "absent") == (None, ".")
+
+
+def test_first_changed_skips_a_row_with_no_hash_field(tmp_path):
+    site = tmp_path / "site"
+    (site / "pkg").mkdir(parents=True)
+    (site / "pkg" / "two.py").write_bytes(b"x = 1\n")
+    rows = [["pkg/one.py"], ["pkg/two.py", _record_hash(b"x = 1\n"), "6"]]
+    assert preflight._first_changed(site, rows) is None
+    (site / "pkg" / "two.py").write_bytes(b"x = 2\n")
+    assert preflight._first_changed(site, rows) == "pkg/two.py"
+
+
+def test_tool_env_facts_name_the_damaged_files(tmp_path):
+    site = _env(tmp_path)
+    (site / "tree_sitter" / "__init__.py").write_bytes(b"x = 2\n")
+    (site / "added.py").write_text("x = 1\n")
+    facts = preflight.tool_env_facts(tmp_path)
+    assert (facts["intact"], facts["listed_bad"], facts["unlisted_bad"]) == (False, "tree_sitter/__init__.py", "added.py")
+    assert {key: facts[key] for key in ("pth", "no_customize", "isolated", "locked")} == dict.fromkeys(
+        ("pth", "no_customize", "isolated", "locked"), True
+    )
+
+
+def test_tool_env_reasons_with_an_added_file_launch_no_tool_interpreter(tmp_path, monkeypatch):
+    _forbid_spawn(monkeypatch)
+    (_env(tmp_path) / "added.py").write_text("x = 1\n")
+    (tmp_path / "grammar-home").mkdir()
+    monkeypatch.setattr(preflight, "clone_head", lambda folder: preflight.PINS[folder.name])
+    monkeypatch.setattr(preflight, "clone_dirty", lambda folder: False)
+    assert preflight.tool_env_reasons(tmp_path) == [
+        preflight.INTACT_UNLISTED.format("added.py"),
+        *(f"{name}: module not checked, the tool environment failed its file checks" for name in NAMES),
+        preflight.GRAMMAR_EMPTY_REASON,
+    ]
+
+
 def test_tool_env_reasons_with_drifted_packages_launch_no_tool_interpreter(tmp_path, monkeypatch):
     _forbid_spawn(monkeypatch)
     site = _env(tmp_path)
@@ -1316,6 +1588,7 @@ def test_tool_env_reasons_with_drifted_packages_launch_no_tool_interpreter(tmp_p
     monkeypatch.setattr(preflight, "clone_dirty", lambda folder: False)
     assert preflight.tool_env_reasons(tmp_path) == [
         preflight.ENV_REASONS["locked"],
+        preflight.INTACT_LISTED.format(f"{DIST_INFOS[0]}/METADATA"),
         *(f"{name}: module not checked, the tool environment failed its file checks" for name in NAMES),
         preflight.GRAMMAR_EMPTY_REASON,
     ]
@@ -1337,8 +1610,9 @@ def test_collect_with_a_failing_tool_env_launches_no_tool_interpreter_and_check_
     monkeypatch.setattr(preflight, "clone_dirty", lambda folder: False)
     (tmp_path / "proj").mkdir()
     reasons = preflight.check(preflight.collect(tmp_path / "proj", [], tools_root, True))
-    assert reasons[:4] == [
+    assert reasons[:5] == [
         preflight.ENV_REASONS["pth"],
+        preflight.INTACT_UNLISTED.format("evil.pth"),
         *(f"{name}: module not checked, the tool environment failed its file checks" for name in NAMES),
     ]
 

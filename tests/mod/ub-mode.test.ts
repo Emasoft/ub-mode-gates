@@ -37,6 +37,7 @@ class World {
   logs: string[] = []
   diff = ''
   diffExit = 0
+  removed = '' // git diff --raw -z output: the files a base has and the tree lacks
   remotes = ''
   revList = ''
   revExit = 0
@@ -67,6 +68,7 @@ class World {
       if (rest.startsWith('status')) return out(this.status)
       if (rest.startsWith('merge-base --is-ancestor')) return out('', this.ancestor ? 0 : 1)
       if (rest.startsWith('diff --name-only -z')) return out(this.diff, this.diffExit)
+      if (rest.startsWith('diff --raw -z')) return out(this.removed)
       if (rest.startsWith('for-each-ref')) return out(this.remotes)
       if (rest.startsWith('rev-list --boundary')) return out(this.revList, this.revExit)
     }
@@ -113,13 +115,14 @@ function install(on: any, w: World) {
   })
   on('fs.stat', ($: any, e: any) => {
     const f = w.files.get(e.path)
-    return f ? { value: { version: f.version, size: f.text.length, isFile: true, isDirectory: false, isLink: false } } : { deny: 'ENOENT' }
+    return f ? { value: { kind: 'file', size: f.text.length, mtimeMs: 0, isLink: false, version: f.version } } : { deny: 'ENOENT' }
   })
   on('fs.copy', () => ({ value: undefined }))
   on('process.run', async ($: any, e: any) => ({ value: await w.run(e.argv) }))
   on('classic.Stop', () => ({}))
   on('classic.SubagentStop', () => ({}))
   on('classic.SubagentStart', () => ({}))
+  on('agent.report', ($: any, e: any) => ({ text: e.text }))
   on('classic.TaskCompleted', () => ({}))
   on('tool.call', () => ({ result: 'ran' }))
 }
@@ -130,8 +133,15 @@ const base = { session_id: 's1', transcript_path: '/t', cwd: ROOT }
 const stop = ($: any) => $.classic.Stop({ ...base, hook_event_name: 'Stop', stop_hook_active: false })
 const task = ($: any) => $.classic.TaskCompleted({ ...base, hook_event_name: 'TaskCompleted', task_id: '1', task_subject: 'x' })
 const bash = ($: any, cmd: string) => $.tool.call({ tool: 'Bash', command: cmd })
-const blockOf = (r: any): string => (r && typeof r.block === 'string' ? r.block : '')
-const denyOf = (r: any): string => (r && typeof r.deny === 'string' ? r.deny : '')
+/** A field that is there without a text is a fault: read as '' it would pass for "let through". */
+const textField = (r: any, name: string): string => {
+  if (!r) throw new Error('the hook gave no result, so nothing says that the event was let through')
+  if (!(name in r)) return ''
+  if (typeof r[name] !== 'string' || r[name] === '') throw new Error(`${name} without a text: ${JSON.stringify(r)}`)
+  return r[name]
+}
+const blockOf = (r: any): string => textField(r, 'block')
+const denyOf = (r: any): string => textField(r, 'deny')
 
 test('off by default: a stop passes and nothing runs', async ($, on) => {
   const w = new World()
@@ -270,6 +280,22 @@ test('disable releases a stop held by a running gate', async ($, on) => {
   expect(w.receiptFiles().length).toBe(0)
 })
 
+test('a removed test file blocks until the owner accepts it, on the same tree', async ($, on) => {
+  const w = new World()
+  install(on, w)
+  w.status = ' D test_a.py\0'
+  w.removed = ':100644 000000 b1 0000 D\0test_a.py\0'
+  w.adapter = out(JSON.stringify({ ...JSON.parse(PASS), verdict: 'INCOMPLETE', removed_unaccepted: ['test_a.py'] }), 2)
+  await command($, 'enable')
+  expect(blockOf(await stop($))).toContain('/ub-mode accept-removed test_a.py')
+  expect((await command($, 'accept-removed test_a.py', 'sdk')).text).toContain('refused')
+  expect((await command($, 'accept-removed test_a.py')).text).toContain('accepted')
+  w.adapter = out(PASS)
+  expect(blockOf(await stop($))).toBe('')
+  expect(w.adapterArgv.join(' ')).toContain('--accept-removed test_a.py')
+  expect(w.receiptFiles().length).toBe(1)
+})
+
 test('a change with no Python source passes with a note and a receipt', async ($, on) => {
   const w = new World()
   install(on, w)
@@ -307,6 +333,43 @@ test('a subagent that changed nothing is not held; one that changed the tree is'
   w.tree = 't2'
   const stopB = { ...stopA, agent_id: 'a2', agent_type: 'general-purpose' }
   expect(blockOf(await $.classic.SubagentStop(stopB as any))).toContain('verdict FAIL')
+})
+
+test('the report of a subagent let through red is marked, one that passed is not', async ($, on) => {
+  const w = new World()
+  install(on, w)
+  w.adapter = out(FAIL, 1)
+  await command($, 'enable')
+  await $.classic.SubagentStart({ ...base, hook_event_name: 'SubagentStart', agent_id: 'r1', agent_type: 'x' } as any)
+  w.tree = 't2'
+  const end = () =>
+    $.classic.SubagentStop({ ...base, hook_event_name: 'SubagentStop', stop_hook_active: false, agent_id: 'r1', agent_type: 'x', agent_transcript_path: '/t2' } as any)
+  const report = async () => {
+    const r = await $.agent.report({ agentId: 'r1', subagentType: 'x', provider: { plugin: 'engine', tier: 'core' }, status: 'completed', text: 'all done' } as any)
+    return r.text ?? ''
+  }
+  for (let i = 0; i < 3; i++) expect(blockOf(await end())).toContain('FAIL')
+  expect(blockOf(await end())).toBe('')
+  expect(await report()).toContain('NOT VERIFIED')
+  expect(await report()).toContain('all done')
+  w.tree = 't3'
+  w.adapter = out(PASS)
+  expect(blockOf(await end())).toBe('')
+  expect(await report()).toBe('all done')
+})
+
+test('each agent is blocked three times before its own stop goes', async ($, on) => {
+  const w = new World()
+  install(on, w)
+  w.adapter = out(FAIL, 1)
+  await command($, 'enable')
+  const agent = (id: string) =>
+    $.classic.SubagentStop({ ...base, hook_event_name: 'SubagentStop', stop_hook_active: false, agent_id: id, agent_type: 'x', agent_transcript_path: '/t2' } as any)
+  for (let i = 0; i < 3; i++) expect(blockOf(await agent('b1'))).toContain('FAIL')
+  for (let i = 0; i < 3; i++) expect(blockOf(await stop($))).toContain('FAIL')
+  expect(blockOf(await agent('b1'))).toBe('')
+  expect(blockOf(await stop($))).toBe('')
+  expect(w.receiptFiles().length).toBe(0)
 })
 
 test('one run at a time: a live lock of another session blocks without running', async ($, on) => {
@@ -400,7 +463,7 @@ test('a failed diff since the receipt blocks, runs nothing and leaves the old re
   install(on, w)
   await command($, 'enable')
   expect(blockOf(await stop($))).toBe('')
-  const [receipt] = w.receiptFiles()
+  const receipt = w.receiptFiles()[0] as string
   const before = w.files.get(receipt)!.text
   const runs = w.adapterRuns
   w.tree = 't2'

@@ -138,6 +138,40 @@ test('adapterArgv runs the pinned interpreter, grants every step and adds the pa
   assert.deepEqual(L.toolCheckArgv('/tools'), ['python3', '-B', '-m', 'scripts.ub_gates.setup_tools', '--root', '/tools', '--check'])
 })
 
+test('parseRemovedZ reads the path and the removed content id of each Python file', () => {
+  const raw = ':100644 000000 aaa1 0000 D\0a b.py\0:100755 000000 bbb2 0000 D\0notes.md\0:100644 000000 ccc3 0000 D\0pkg/test_x.py\0'
+  assert.deepEqual(L.parseRemovedZ(raw), [{ path: 'a b.py', blob: 'aaa1' }, { path: 'pkg/test_x.py', blob: 'ccc3' }])
+  assert.deepEqual(L.parseRemovedZ(''), [])
+})
+
+test('acceptances hold for one path and content, and only while the seal, key and folder are ours', () => {
+  const a = { path: 'test_a.py', blob: '1' }
+  const a2 = { path: 'test_a.py', blob: '2' }
+  const b = { path: 'test_b.py', blob: '1' }
+  assert.deepEqual(L.acceptedPaths([a, b], [a]), ['test_a.py'])
+  assert.deepEqual(L.acceptedPaths([a, a2], [a]), [], 'one of two removed contents is not enough')
+  assert.deepEqual(L.acceptedPaths([a, a2], [a, a2]), ['test_a.py'])
+  assert.deepEqual(L.acceptItems([a, a2, b], [b, { path: 'back.py', blob: '9' }], 'test_a.py'), [a, a2, b])
+  const text = L.sealAccepted({ root: ROOT, items: [{ ...a, extra: 1 }], at: AT }, KEY)
+  assert.deepEqual(L.readAccepted(text, KEY, ROOT), [a])
+  const parsed = JSON.parse(text)
+  const forged = JSON.stringify({ ...parsed, items: [b] })
+  for (const [t, k, root] of [[null, KEY, ROOT], ['{', KEY, ROOT], ['{"items":1}', KEY, ROOT], [forged, KEY, ROOT], [text, OTHER_KEY, ROOT], [text, '', ROOT], [text, KEY, '/else']]) {
+    assert.deepEqual(L.readAccepted(t, k, root), [])
+  }
+})
+
+test('isTestPath follows classify.refused', () => {
+  const yes = ['conftest.py', 'pkg/conftest.py', 'test_a.py', 'pkg/a_test.py', 'tests/helper.py', 'test/x.py', 'spec/x.py', 'specs/x.py', '__tests__/x.py', 'src/test/x.py', 'src/tests/x.py']
+  const no = ['a.py', 'pkg/tests/helper.py', 'src/spec/x.py', 'lib/test/x.py', 'testing.py', 'latest.py']
+  assert.deepEqual([...yes, ...no].filter(L.isTestPath), yes)
+})
+
+test('parseArgs takes the rest of the line after accept-removed as one path', () => {
+  assert.deepEqual(L.parseArgs('  accept-removed  ./my tests/test_a.py '), { action: 'accept-removed', path: 'my tests/test_a.py' })
+  assert.equal(L.parseArgs('accept-removed').action, 'usage')
+})
+
 test('parseNameZ lists git diff --name-only -z paths once each', () => {
   assert.deepEqual(L.parseNameZ('b.py\0a.py\0b.py\0'), ['a.py', 'b.py'])
   assert.deepEqual(L.parseNameZ(''), [])
@@ -149,6 +183,53 @@ test('cachedMessage keeps a run that could not finish apart from a red verdict',
   assert.match(L.cachedMessage({ kind: 'red', verdict: 'FAIL', lines: ['x'] }), /still FAIL/)
 })
 
+test('a block asks for no change of code or tests when only a time limit stopped the gates', () => {
+  const FIX = /Fix the code or its tests/
+  const TIME = /A time limit stopped a gate, so that gate gave no verdict on the code: .* Do not shorten, skip or remove a test to get through\. Tell the owner, who can type \/ub-mode enable/
+  const KEEP = /Do not edit the ub-mode state or receipt files and do not try to turn ub-mode off; only the owner can\.$/
+  const block = (verdict, ...lines) => L.blockMessage({ verdict, lines, cached: false })
+  const drift = 'preflight INCOMPLETE: timed out after 540 s; left behind: undeclared manifest directory: target/mutation-workers/run-1'
+  // The first three were seen in real runs at a short limit, the others are the runner's own texts.
+  const timed = [
+    drift,
+    'Gate 2 dryer (similarity under 0.8) INCOMPLETE: pytest collection failed (exit -9, timeout=True):',
+    'Gate 1 crapper (CRAP under 10) INCOMPLETE: crapper failed (exit -9, timeout=True): + python -m coverage run',
+    'Gate 1 crapper (CRAP under 10) INCOMPLETE: crapper evidence invalid: functions helper failed (exit -9, timeout=True): ',
+    'Gate 3 mutator (no survivors, no uncovered lines) INCOMPLETE: baseline timed out: collected 3 items',
+    'Gate 3 mutator (no survivors, no uncovered lines) INCOMPLETE: mutator scan failed (exit 0, timeout=True): ',
+    'Gate 3 mutator (no survivors, no uncovered lines) INCOMPLETE: sweep: timed out',
+    'Gate 3 mutator (no survivors, no uncovered lines) INCOMPLETE: scan: timed out',
+  ]
+  for (const line of timed) {
+    const text = block('INCOMPLETE', line, '  calc.py: survived 0, uncovered 0, killed 3')
+    assert.match(text, TIME, line)
+    assert.doesNotMatch(text, FIX, line)
+    assert.match(text, KEEP)
+  }
+  assert.match(L.cachedMessage({ kind: 'red', verdict: 'INCOMPLETE', lines: [drift] }), TIME)
+  // Gate 3 cannot start without the coverage of gate 1. That is no reason of its own, unless it stands alone.
+  const follows = 'Gate 3 mutator (no survivors, no uncovered lines) INCOMPLETE: verified fresh coverage is required for --use-existing-coverage'
+  assert.doesNotMatch(block('INCOMPLETE', timed[2], follows), FIX)
+  assert.match(block('INCOMPLETE', timed[2], follows), TIME)
+  assert.match(block('INCOMPLETE', follows), FIX)
+  assert.doesNotMatch(block('INCOMPLETE', follows), TIME)
+  // Another reason stands beside it: both are said.
+  const both = block('INCOMPLETE', drift, 'Gate 1 crapper (CRAP under 10) INCOMPLETE: no data for x.py')
+  assert.match(both, TIME)
+  assert.match(both, FIX)
+  // A test of the project that prints such words is a finding on the code, and so is every other line.
+  const own = [
+    'Gate 3 mutator (no survivors, no uncovered lines) FAIL: baseline failed with exit 1: E TimeoutError: timed out',
+    'Gate 1 crapper (CRAP under 10) INCOMPLETE: crapper failed (exit 1, timeout=False): E socket timed out',
+    'Gate 3 mutator (no survivors, no uncovered lines) FAIL: Mutator does not distinguish test failures from timeouts or failed launches',
+  ]
+  for (const line of own) {
+    assert.doesNotMatch(block('FAIL', line), /time limit/, line)
+    assert.match(block('FAIL', line), FIX, line)
+  }
+  assert.match(block('FAIL', 'x'), KEEP)
+  assert.match(block('FAIL'), FIX)
+})
 function report(verdict, gates, preflight = { status: 'PASS', reasons: [] }) {
   const pass = { status: 'PASS', reasons: [], details: {} }
   return JSON.stringify({ verdict, preflight, gates: { g1: pass, g2: pass, g3: pass, ...gates }, changed: [], removed: [], limits: {} })
@@ -180,12 +261,21 @@ test('interpretAdapter trusts only a JSON verdict that matches the exit code', (
   assert.match(L.interpretAdapter({ exitCode: 1, stdout: '', stderr: 'Traceback\nImportError: cannot import name UTC\n' }).lines[0], /ImportError: cannot import name UTC/)
 })
 
+test('only an INCOMPLETE run is called late, and a report without a preflight part is read too', () => {
+  const late = { status: 'INCOMPLETE', reasons: ['time limit: git did not finish in 60 s'] }
+  assert.equal(L.interpretAdapter({ exitCode: 2, stdout: report('INCOMPLETE', {}, late), stderr: '' }).late, true)
+  assert.equal(L.interpretAdapter({ exitCode: 1, stdout: report('FAIL', {}, late), stderr: '' }).kind, 'fail')
+  assert.equal(L.interpretAdapter({ exitCode: 2, stdout: report('INCOMPLETE', {}, null), stderr: '' }).kind, 'incomplete')
+})
+
 test('interpretToolCheck: only exit 0 with ok true is the proven folder', () => {
   assert.deepEqual(L.interpretToolCheck({ exitCode: 0, stdout: '{"ok": true, "reasons": []}', stderr: '' }), { ok: true, reasons: [] })
   assert.deepEqual(L.interpretToolCheck({ exitCode: 1, stdout: '{"ok": false, "reasons": ["crapper missing"]}', stderr: '' }), { ok: false, reasons: ['crapper missing'] })
   assert.equal(L.interpretToolCheck({ exitCode: 0, stdout: 'garbage', stderr: '' }).ok, false)
   assert.match(L.interpretToolCheck({ exitCode: 1, stdout: '', stderr: 'No module named scripts' }).reasons[0], /No module named scripts/)
   assert.equal(L.interpretToolCheck(null).ok, false)
+  const late = 'time limit: git did not finish in 60 s'
+  assert.deepEqual(L.interpretToolCheck({ exitCode: 1, stdout: JSON.stringify({ ok: false, reasons: [late] }), stderr: '' }), { ok: false, reasons: [late], late: true })
 })
 
 test('lockInfo: a fresh lock holds, an old or unreadable one has expired', () => {
@@ -195,10 +285,13 @@ test('lockInfo: a fresh lock holds, an old or unreadable one has expired', () =>
   assert.equal(L.lockInfo('{', 0).expired, true)
 })
 
-test('nextBlockCount counts blocks on one tree and restarts on another', () => {
-  assert.equal(L.nextBlockCount(undefined, 't1'), 1)
-  assert.equal(L.nextBlockCount({ tree: 't1', count: 2 }, 't1'), 3)
-  assert.equal(L.nextBlockCount({ tree: 't1', count: 2 }, 't2'), 1)
+test('nextBlocks counts blocks per kind on one tree and restarts on another', () => {
+  assert.deepEqual(L.nextBlocks(undefined, 't1', 'red'), { tree: 't1', counts: { red: 1 } })
+  const two = { tree: 't1', counts: { red: 2 } }
+  assert.deepEqual(L.nextBlocks(two, 't1', 'red'), { tree: 't1', counts: { red: 3 } })
+  assert.deepEqual(L.nextBlocks(two, 't1', 'unavailable'), { tree: 't1', counts: { red: 2, unavailable: 1 } })
+  assert.deepEqual(L.nextBlocks(two, 't2', 'red'), { tree: 't2', counts: { red: 1 } })
+  assert.deepEqual(two, { tree: 't1', counts: { red: 2 } })
 })
 
 test('parseArgs: enable, disable, status; anything else is usage and changes nothing', () => {
@@ -216,6 +309,16 @@ test('only the person at the terminal toggles; status is also open to bridge and
   for (const kind of ['sdk', 'bridge', 'plugin', 'unclassified', 'task-notification', 'peer', 'unknown']) assert.equal(L.canToggle(kind), false, kind)
   for (const kind of ['composer', 'bridge', 'sdk']) assert.equal(L.canReadStatus(kind), true, kind)
   assert.equal(L.canReadStatus('plugin'), false)
+})
+
+test('a prompt may be from a person unless its origin names a machine or the host marks it as its own notice', () => {
+  const yes = ['composer', 'bridge', 'sdk', 'channel', 'slack-ping', 'auto-continuation', 'unclassified']
+  for (const kind of yes) assert.equal(L.mayBeFromPerson({ origin: { kind } }), true, kind)
+  assert.equal(L.mayBeFromPerson({}), true)
+  assert.equal(L.mayBeFromPerson({ origin: { kind: '' } }), true)
+  const no = ['task-notification', 'scheduled-trigger', 'peer', 'peer-send-message', 'projects-relay', 'coordinator', 'observer', 'observer-activity', 'plugin']
+  for (const kind of no) assert.equal(L.mayBeFromPerson({ origin: { kind } }), false, kind)
+  assert.equal(L.mayBeFromPerson({ origin: { kind: 'unclassified' }, isMeta: true }), false)
 })
 
 test('guardedGitCalls finds git commit and git push in common shell forms', () => {
@@ -287,6 +390,65 @@ test('isToggleToolCall refuses the model a Skill or SlashCommand call of ub-mode
   assert.equal(L.isToggleToolCall({ tool: 'Skill', skill: 'ub-mode-gates:ub-gates' }), false)
   assert.equal(L.isToggleToolCall({ tool: 'SlashCommand', command: '/ub-modes' }), false)
   assert.equal(L.isToggleToolCall({ tool: 'Bash', command: '/ub-mode disable' }), false)
+})
+
+test('a program that hung counts as a time limit, however long its command is', () => {
+  const root = `/srv/${'p'.repeat(200)}`
+  const ls = `['git', '--git-dir=${root}/.git', '--work-tree=${root}', 'ls-files', '-z', '--cached', '--others', '--exclude-standard']`
+  const block = (reason) => {
+    const failed = { status: 'INCOMPLETE', reasons: [reason] }
+    const lines = L.summarizeReport({ preflight: failed, gates: { g1: failed } })
+    return L.blockMessage({ verdict: 'INCOMPLETE', lines, cached: false })
+  }
+  // The first was seen in a live session on 2026-12-24, the second in a run with a git that hangs: longer than a line may be.
+  const ps = "('ps', '-axww', '-o', 'command=')"
+  const hung = [`process snapshot failed: ${ps}: Command '${ps}' timed out after 60 seconds`, `project inventory failed: ${ls}: Command '${ls}' timed out after 60 seconds`]
+  for (const reason of hung) {
+    assert.match(block(reason), / failed: timed out after 60 seconds\nA time limit stopped a gate/, reason)
+    assert.doesNotMatch(block(reason), /Fix the code/, reason)
+  }
+  // A test of the project may print such words: its line stays whole and is a fault.
+  const own = L.summarizeReport({ preflight: { status: 'PASS' }, gates: { g3: { status: 'FAIL', reasons: ["baseline failed with exit 1: E login failed: x: Command 'y' timed out after 5 seconds"] } } })
+  assert.match(own[0], /login failed: x: Command 'y' timed out after 5 seconds$/)
+  assert.doesNotMatch(L.blockMessage({ verdict: 'FAIL', lines: own, cached: false }), /time limit/)
+  // The same program missing or failing is no time limit.
+  for (const reason of [`process snapshot failed: ${ps}: [Errno 2] No such file or directory: 'ps'`, `project inventory failed: ${ls} exited with 128`]) {
+    assert.doesNotMatch(block(reason), /time limit/, reason)
+  }
+})
+
+test('a repository inside the project is not to be deleted, and no code change is asked for', () => {
+  const NESTED = /Do not delete it: its work may not be merged\. If it is under \.claude\/worktrees\/, add the line \.claude\/worktrees\/ to \.gitignore; for any other folder ask the owner\./
+  const block = (...lines) => L.blockMessage({ verdict: 'INCOMPLETE', lines, cached: false })
+  const why = 'changed path is not a regular file: .claude/worktrees/agent-a782b89ad62cba641/'
+  // The lines of a live session of 2026-12-24, where a subagent had left its worktree.
+  const seen = [
+    `preflight INCOMPLETE: adapter evidence unavailable: ${why}`,
+    `Gate 1 crapper (CRAP under 10) INCOMPLETE: ${why}`,
+    `Gate 2 dryer (similarity under 0.8) INCOMPLETE: ${why}`,
+    `Gate 3 mutator (no survivors, no uncovered lines) INCOMPLETE: ${why}`,
+  ]
+  assert.match(block(...seen), NESTED)
+  assert.doesNotMatch(block(...seen), /Fix the code|time limit/)
+  // Beside another reason both are said. A path that is no folder, and a test that prints the words, are not this case.
+  const fault = 'Gate 1 crapper (CRAP under 10) INCOMPLETE: no data for x.py'
+  assert.match(block(...seen, fault), NESTED)
+  assert.match(block(...seen, fault), /Fix the code/)
+  for (const line of ['preflight INCOMPLETE: adapter evidence unavailable: changed path is not a regular file: sub', `Gate 3 mutator (no survivors, no uncovered lines) FAIL: baseline failed with exit 1: E ${why}`]) {
+    assert.doesNotMatch(block(line), NESTED, line)
+    assert.match(block(line), /Fix the code/, line)
+  }
+})
+
+test('a long report never cuts off what to do about it', () => {
+  const reasons = Array.from({ length: 6 }, (_, i) => `changed path is not a regular file: ${'x'.repeat(500)}${i}/`)
+  const late = 'baseline timed out: ' + 'y'.repeat(500)
+  const gate = (...own) => ({ status: 'INCOMPLETE', reasons: own })
+  const lines = L.summarizeReport({ preflight: gate(...reasons), gates: { g1: gate(...reasons), g2: gate(...reasons), g3: gate(late, 'changed path is not a regular file: vendor/') } })
+  const text = L.blockMessage({ verdict: 'INCOMPLETE', lines, cached: true })
+  assert.equal(text.length, L.MAX_MESSAGE_CHARS)
+  assert.match(text, /^ub-mode: the UB gates are still INCOMPLETE/)
+  assert.match(text, /\.\.\.\nA time limit stopped a gate, .* Do not delete it: .* Fix the code or its tests .* only the owner can\.$/)
 })
 
 test('messages stay short, name the verdict and never claim a pass', () => {

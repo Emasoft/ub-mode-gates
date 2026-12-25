@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import sys
@@ -13,6 +14,7 @@ from pathlib import Path, PurePosixPath
 
 from scripts.ub_gates import (
     classify,
+    fresh,
     gate1,
     gate2,
     gate3,
@@ -26,6 +28,16 @@ from scripts.ub_gates import (
 MAX_BYTES = 200 * 1024 * 1024
 SECONDS = 600
 WORKERS = 1
+# Files in which a project keeps its pytest options.
+PYTEST_FILES = ("pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", *preflight.SETTINGS_FILES)
+# (package, its use in those files, the option that switches it off). Why: pytest-cov takes the measuring away from
+# crapper, and the workers of xdist run outside of it, so a tested function would count as uncovered.
+PYTEST_PLUGINS = (
+    ("pytest_cov", re.compile(r"--cov\b"), "--no-cov"),
+    ("xdist", re.compile(r"(?<![\w-])(?:-n|--numprocesses)[\"',\s=]*(?:\d|auto|logical)"), "-n0"),
+)
+# The exit code of a pytest run that collected no tests.
+NO_TESTS_EXIT = 5
 GRANTS = ("project_python", "collection", "baseline", "crapper_coverage", "mutation_sweep")
 _COLLECTED = re.compile(r"^\s*(\d+)\s+tests? collected\b.*$")
 _NO_TESTS = re.compile(r"^\s*no tests collected\b.*$")
@@ -157,18 +169,64 @@ def _changed_inputs(folder, files, before):
         return True
 
 
-def _environment(tools_root):
-    root = Path(tools_root).resolve()
-    bindir = root / preflight.TOOL_PYTHON
-    home = root / preflight.GRAMMAR_DIR
-    # These two stop a nested pytest or Python run from writing persistent cache artifacts.
+def _installed(folder, package):
+    """True when the virtualenv of the copy holds the package; nothing is started for that."""
+    pattern = f"lib/python3*/site-packages/{package}/__init__.py"
+    return any(any((folder / name).glob(pattern)) for name in preflight.VENV_NAMES)
+
+
+def _pytest_options(folder):
+    """The options that switch off a plugin which the project uses; without the plugin pytest would refuse them."""
+    text = "\n".join(preflight._text(folder / name) for name in PYTEST_FILES)
+    return [option for package, use, option in PYTEST_PLUGINS if use.search(text) and _installed(folder, package)]
+
+
+def _scratch(folder):
+    """The scratch folder of a gate run, beside its work copy: what the project tests leave ends up there.
+
+    Its path must not contain the path of the copy. A process whose command line names the copy ends a step as
+    INCOMPLETE, and a helper that a test left running may name its temporary folder there.
+    """
+    folder = Path(folder)
+    return folder.with_name(f"{workcopy.PREFIX}scratch-{folder.name}")
+
+
+def _test_environment(tools_root, folder):
+    """The settings for the project tests, with a home and a temporary folder that are new and empty."""
+    bindir = Path(tools_root).resolve() / preflight.TOOL_PYTHON
+    own = preflight.editable_folders(Path(folder))
+    # Relative first, for the mutant folders of mutator; then absolute, for a program a test starts from elsewhere.
+    imports = [*own, *(str(Path(folder) / name) for name in own)]
     return {
+        **fresh.places(_scratch(folder)),
         "PATH": os.pathsep.join([str(bindir.parent), *os.defpath.split(os.pathsep)]),
-        "HOME": str(home),
-        "XDG_CACHE_HOME": str(home),
-        "PYTEST_ADDOPTS": "-p no:cacheprovider",
+        # These two stop a nested pytest or Python run from writing persistent cache artifacts.
+        "PYTEST_ADDOPTS": " ".join(["-p no:cacheprovider", *_pytest_options(Path(folder))]),
         "PYTHONDONTWRITEBYTECODE": "1",
+        # Ahead of the venv, whose editable install names the original folder; without one nothing is set.
+        **({"PYTHONPATH": os.pathsep.join(imports)} if own else {}),
     }
+
+
+def _environment(tools_root, folder):
+    """The settings for a tool, with a copy of the grammar folder as its home.
+
+    Why a copy: the tools look for the grammar in their home folder, and two of them run the project tests with the
+    same settings. What a test writes there must not reach the tool folder, which serves every project.
+    """
+    environment = _test_environment(tools_root, folder)
+    grammar = Path(tools_root).resolve() / preflight.GRAMMAR_DIR
+    shutil.copytree(grammar, environment["HOME"], dirs_exist_ok=True)
+    return environment
+
+
+def _fresh_command(tools_root, folder):
+    """The test command of mutator, one shell string: the project tests from tidy folders, see fresh.py."""
+    tool = Path(tools_root).resolve() / preflight.TOOL_PYTHON
+    interpreter = preflight.project_interpreter(Path(folder))
+    parts = (tool, "-B", "-I", fresh.__file__, folder, _scratch(folder), interpreter)
+    return shlex.join(map(str, parts))
+
 
 def _tool_command(tools_root, module, *args):
     python = Path(tools_root).resolve() / preflight.TOOL_PYTHON
@@ -254,7 +312,21 @@ def _run(command, folder, env, seconds, sources=()):
     return result, problem, False
 
 
-def _sealed_run(seal, command, folder, env, seconds, sources=(), output_files=(), output_dirs=()):
+def _recheck(seal, declarations, result, seconds):
+    """The drift check after a launch; result is (code, output, timed out), None when nothing came back.
+
+    A tool stopped at its limit leaves half of its files, and the drift alone hides that only time ran out. A changed
+    or missing input keeps its own reason: it is no leftover.
+    """
+    try:
+        seal.check(**declarations)
+    except manifest.DriftError as error:
+        if result is None or not result[2] or not str(error).startswith("undeclared manifest "):
+            raise
+        raise manifest.DriftError(f"timed out after {seconds} s; left behind: {error}") from error
+
+
+def _sealed_run(seal, command, folder, env, seconds, sources=(), output_files=(), output_dirs=(), runs_tests=False):
     """Launch one runner inside a Seal, declaring exactly what it may add.
 
     The declarations are mandatory at both boundaries: proof of absence before
@@ -262,13 +334,20 @@ def _sealed_run(seal, command, folder, env, seconds, sources=(), output_files=()
     runner that raises or reports a timeout still leaves the tree verified, and
     a latched drift replaces that runner exception because unusable evidence
     must never reach the caller looking like an ordinary runner failure.
+
+    runs_tests marks a launch that runs the project tests: the new files they
+    leave are removed before the re-check, except among the tool results.
     """
     declarations = {"allowed_files": output_files, "allowed_dirs": output_dirs}
     seal.before(**declarations)
+    result = None
     try:
-        return _run(command, folder, env, seconds, sources)
+        result, problem, modified = _run(command, folder, env, seconds, sources)
+        return result, problem, modified
     finally:
-        seal.check(**declarations)
+        if runs_tests:
+            seal.drop_new(fresh.KEEP)
+        _recheck(seal, declarations, result, seconds)
 
 
 def _mutation_path(namespace):
@@ -390,19 +469,32 @@ def _fresh(folder, name, started):
         return False
 
 
-def _released(report, folder):
-    """Remove the work copy; a failed removal never hides the report it follows."""
+def _discarded(folder):
+    """None when the folder is removed, else the problem."""
     try:
-        shutil.rmtree(folder)
+        fresh.discard(folder)
     except OSError as error:
-        reason = f"work copy cleanup failed: {error}"
+        return str(error)
+    return None
+
+
+def _released(report, folder):
+    """Remove the work copy and its scratch folder; a failed removal never hides the report it follows.
+
+    A scratch folder that stays is named and changes no verdict: what the gates need from it has been read before, and a
+    process that a test left running may still write there.
+    """
+    problem, scratch = _discarded(Path(folder)), _scratch(folder)
+    left = _discarded(scratch) if os.path.lexists(scratch) else None
+    if problem:
+        reason = f"work copy cleanup failed: {problem}"
         pre = {"status": verdict.INCOMPLETE, "reasons": [*report["preflight"]["reasons"], reason]}
         gates = {
             name: verdict.gate(verdict.INCOMPLETE, [*item["reasons"], reason], item["details"])
             for name, item in report["gates"].items()
         }
-        return verdict.report(pre, gates, report["changed"], report["removed"], report["limits"])
-    return report
+        report = verdict.report(pre, gates, report["changed"], report["removed"], report["limits"])
+    return {**report, "scratch_left": left} if left else report
 
 
 def _collect_shape(output, folder):
@@ -484,7 +576,7 @@ def _failed_report(pre, changed, reason, limits, removed=()):
 
 def _collect(folder, changed, interpreter, env, limits, seal):
     command = [interpreter, "-B", "-m", "pytest", "--collect-only", "-q"]
-    result, issue, _modified = _sealed_run(seal, command, folder, env, limits["seconds"], changed)
+    result, issue, _modified = _sealed_run(seal, command, folder, env, limits["seconds"], changed, runs_tests=True)
     if issue:
         return None, issue
     code, output, timed_out = result
@@ -496,17 +588,22 @@ def _collect(folder, changed, interpreter, env, limits, seal):
         return None, str(error)
 
 
-def _baseline(folder, interpreter, env, limits, changed, seal):
-    result, issue, _modified = _sealed_run(seal, [interpreter, "-B", "-m", "pytest"], folder, env,
-                                           limits["seconds"], changed)
+def _baseline_run(folder, interpreter, env, limits, changed, seal):
+    """(status, reason, exit code) of the project tests; the code is None when they did not finish."""
+    command = [interpreter, "-B", "-m", "pytest"]
+    result, issue, _modified = _sealed_run(seal, command, folder, env, limits["seconds"], changed, runs_tests=True)
     if issue:
-        return verdict.INCOMPLETE, issue
+        return verdict.INCOMPLETE, issue, None
     code, output, timed_out = result
     if timed_out:
-        return verdict.INCOMPLETE, f"baseline timed out: {output}"
+        return verdict.INCOMPLETE, f"baseline timed out: {output}", None
     if code:
-        return verdict.FAIL, f"baseline failed with exit {code}: {output}"
-    return verdict.PASS, ""
+        return verdict.FAIL, f"baseline failed with exit {code}: {output}", code
+    return verdict.PASS, "", code
+
+
+def _baseline(folder, interpreter, env, limits, changed, seal):
+    return _baseline_run(folder, interpreter, env, limits, changed, seal)[:2]
 
 
 def _classify(changed, collected):
@@ -518,7 +615,7 @@ def _tool_result(folder, command, files, tools_root, limits, seal, guard=()):
     _require_inputs(folder, files, guard)
     guarded = sorted(set(guard) | set(files))
     result, issue, _modified = _sealed_run(seal, _helper(tools_root, folder, command, files), folder,
-                                           _environment(tools_root), limits["seconds"], guarded)
+                                           _environment(tools_root, folder), limits["seconds"], guarded)
     if issue:
         raise ValueError(issue)
     code, output, timed_out = result
@@ -593,8 +690,9 @@ def _crapper_launch(folder, sources, tools_root, limits, seal):
     declarations = (".metrics/crap.edn", "target/coverage/python/lcov.info",
                     "target/coverage/python/.coverage")
     started = datetime.now(UTC).timestamp()
-    result, issue, _modified = _sealed_run(seal, _tool_command(tools_root, "crapper", "--threshold", "10", *sources),
-                                           folder, _environment(tools_root), limits["seconds"], sources,
+    command, env = _tool_command(tools_root, "crapper", "--threshold", "10", *sources), _environment(tools_root, folder)
+    # runs_tests on the first line of the call: a mutation site on a later line counts as uncovered.
+    result, issue, _modified = _sealed_run(seal, command, folder, env, limits["seconds"], sources, runs_tests=True,
                                            output_files=declarations)
     if issue:
         return started, result, issue
@@ -700,6 +798,22 @@ def _snapshots(folder, seal):
     return snapshots, True
 
 
+def _require_fresh_runs(result, folder):
+    """INCOMPLETE instead of PASS when a mutant was judged by a run that did not start from tidy folders.
+
+    mutator takes every failure of its test command for a killed mutant, also one of fresh.py itself. So the runs that
+    fresh.py counted have to be all of them: one baseline, one trial run for each file with mutants, and the mutants.
+    In a PASS every mutant is a killed one.
+    """
+    counts = [detail["killed"] for detail in result["details"].get("files", {}).values() if detail["killed"]]
+    wanted = 1 + len(counts) + sum(counts) if counts else 0
+    found = fresh.runs(_scratch(folder))
+    if result["status"] != verdict.PASS or found == wanted:
+        return result
+    reason = f"{found} of {wanted} test runs for the mutants started from tidy folders, so the kills prove nothing"
+    return verdict.gate(verdict.INCOMPLETE, [*result["reasons"], reason], result["details"])
+
+
 def _qualify_mutation_kills(result):
     """Keep a PASS, but never present reported kills as proven test failures.
 
@@ -789,24 +903,25 @@ def _g3_sweep(folder, sources, tools_root, limits, seal, scanned):
     before = datetime.now(UTC)
     _require_clean_storage(folder, sources)
     _require_coverage(seal, folder, coverage_digest, "after mutation scan")
-    sweep_cmd = _tool_command(tools_root, "mutator", "--mutate-all", "--use-existing-coverage", "--max-workers", str(limits["max_workers"]), *sources)
-    sweep, issue, _modified = _sealed_run(seal, sweep_cmd, folder, _environment(tools_root),
-                                          limits["seconds"], sources,
-                                          output_files=declarations,
-                                          output_dirs=("target/mutation-workers",))
+    sweep_cmd = _tool_command(tools_root, "mutator", "--mutate-all", "--use-existing-coverage", "--max-workers", str(limits["max_workers"]),
+                              "--test-command", _fresh_command(tools_root, folder), *sources)
+    env = _environment(tools_root, folder)
+    sweep, issue, _modified = _sealed_run(seal, sweep_cmd, folder, env, limits["seconds"], sources, runs_tests=True,
+                                          output_files=declarations, output_dirs=("target/mutation-workers",))
     after = datetime.now(UTC)
     if issue:
         return _gate(verdict.INCOMPLETE, issue)
     if _coverage_changed(seal, folder, coverage_digest):
         return _gate(verdict.INCOMPLETE, "verified coverage input changed during mutation sweep")
     snapshots, clean = _snapshots(folder, seal)
-    return _qualify_mutation_kills(gate3.decide(sources, scan, sweep, snapshots, (before, after), clean))
+    result = gate3.decide(sources, scan, sweep, snapshots, (before, after), clean)
+    return _qualify_mutation_kills(_require_fresh_runs(result, folder))
 
 
 def _g3_scan(folder, sources, tools_root, limits, seal):
     """One sealed mutator --scan: (scan result, problem), problem is None when the scan can be trusted."""
     scan_cmd = _tool_command(tools_root, "mutator", "--scan", *sources)
-    scan, issue, _modified = _sealed_run(seal, scan_cmd, folder, _environment(tools_root),
+    scan, issue, _modified = _sealed_run(seal, scan_cmd, folder, _environment(tools_root, folder),
                                          limits["seconds"], sources)
     return scan, _scan_problem(scan, issue)
 
@@ -892,8 +1007,11 @@ def _evidence(root, changed, tools_root, limits, holder):
     report, interpreter = _late_failure(folder, normalized, pre, plan, limits)
     if report is not None:
         return report
-    collected, issue, status, reason = _collect_and_baseline(folder, normalized, interpreter, grants,
-                                                             (tools_root, limits, seal))
+    launch = (tools_root, limits, seal)
+    if _only_removals(normalized, holder["gone"]):
+        gates = _removal_gates(folder, interpreter, grants, launch, holder["gone"])
+        return verdict.report(pre, gates, normalized, plan["removed"], limits)
+    collected, issue, status, reason = _collect_and_baseline(folder, normalized, interpreter, grants, launch)
     if issue:
         gates = _incomplete(issue)
         _override_g3(gates, status, reason, (verdict.FAIL,))
@@ -903,12 +1021,59 @@ def _evidence(root, changed, tools_root, limits, holder):
     return verdict.report(pre, gates, normalized, plan["removed"], limits)
 
 
+def _gone(root, removed, accepted):
+    """(removed Python paths, test files among them nobody accepted), relative to the root and sorted.
+
+    Why: the baseline runs only the tests that are left, so a removed failing test would read as a pass.
+    shortcut: a test file is known by classify.refused (its name, or a top or src test folder), so one that
+    a custom python_files pattern names, or a helper in a nested test folder, is not flagged; collect the
+    base commit's tests when that matters.
+    """
+    root = Path(root)
+    gone = _normalize(root, [raw for raw in removed if str(raw).endswith(".py")])
+    allowed = set(_normalize(root, accepted))
+    return gone, [name for name in gone if classify.refused(name) and name not in allowed]
+
+
+def _removal_reasons(holder, found):
+    """Why the removals cannot be judged: a path that is still there, or a test file nobody accepted."""
+    there = [f"{name}: given as removed but still in the project" for name in holder.get("gone", ()) if name in found]
+    return there + [f"{name}: test file removed, and the owner has not accepted that" for name in holder.get("unaccepted", ())]
+
+
+def _only_removals(normalized, gone):
+    """True when Python files went away and no changed file is source or test code."""
+    return bool(gone) and all(classify.kind(name, set()) == "none" for name in normalized)
+
+
+def _no_tests_left(gone):
+    """(status, reason) when pytest finds no test; every removed test in gone was accepted before this."""
+    if any(map(classify.refused, gone)):
+        return verdict.PASS, "no tests are left; the owner accepted the test removal"
+    return verdict.INCOMPLETE, "the project has no tests to check the removal"
+
+
+def _removal_gates(folder, interpreter, grants, launch, gone):
+    """No file is left to judge, so the project tests that remain decide."""
+    if grants.get("baseline") is not True:
+        return _incomplete("policy: baseline grant is not exactly true")
+    tools_root, limits, seal = launch
+    status, reason, code = _baseline_run(folder, interpreter, _test_environment(tools_root, folder), limits, [], seal)
+    if code == NO_TESTS_EXIT:
+        status, reason = _no_tests_left(gone)
+    if status == verdict.PASS:
+        status, reason = verdict.NOT_APPLICABLE, reason or "the project tests pass without the removed files"
+    unjudged = _gate(verdict.NOT_APPLICABLE, "only Python files were removed, no file is left to judge")
+    return {"g1": unjudged, "g2": unjudged, "g3": _gate(status, reason)}
+
+
 def _plan_stage(root, normalized, tools_root, limits, grants, holder):
     """Everything before the copy exists: (early report or None, preflight result, copy plan or None)."""
-    if not normalized:
+    if not normalized and not holder.get("gone"):
         pre = {"status": verdict.INCOMPLETE, "reasons": ["changed path list is empty"]}
         return _failed_report(pre, [], pre["reasons"][0], limits), pre, None
-    missing, _found = _inventory(root, normalized)
+    missing, found = _inventory(root, normalized)
+    missing = [*missing, *_removal_reasons(holder, found)]
     if missing:
         pre = {"status": verdict.INCOMPLETE, "reasons": missing}
         return _failed_report(pre, normalized, missing[0], limits), pre, None
@@ -927,6 +1092,7 @@ def _fill_copy(root, plan, limits, holder):
     """Make and fill the work copy and seal it; the verified seal goes to the holder."""
     folder = workcopy.make(workcopy.WORK_PARENT)
     holder["folder"] = folder
+    _scratch(folder).mkdir(mode=0o700)
     seal = _copy_seal(root, folder, plan, limits)
     workcopy.fill(root, folder, plan["copy"])
     seal.check()
@@ -950,13 +1116,12 @@ def _late_failure(folder, normalized, pre, plan, limits):
 def _collect_and_baseline(folder, normalized, interpreter, grants, launch):
     """Collection first, then the baseline, each only with its grant; launch is (tools_root, limits, seal)."""
     tools_root, limits, seal = launch
-    env = _environment(tools_root)
     if grants.get("collection") is True:
-        collected, issue = _collect(folder, normalized, interpreter, env, limits, seal)
+        collected, issue = _collect(folder, normalized, interpreter, _test_environment(tools_root, folder), limits, seal)
     else:
         collected, issue = set(), "policy: collection grant is not exactly true"
     if grants.get("baseline") is True:
-        status, reason = _baseline(folder, interpreter, env, limits, normalized, seal)
+        status, reason = _baseline(folder, interpreter, _test_environment(tools_root, folder), limits, normalized, seal)
     else:
         status, reason = verdict.INCOMPLETE, "policy: baseline grant is not exactly true"
     return collected, issue, status, reason
@@ -968,7 +1133,7 @@ def _override_g3(gates, status, reason, statuses):
         gates["g3"] = _gate(status, reason)
 
 
-def run(root, changed, tools_root, limits):
+def run(root, changed, tools_root, limits, removals=((), ())):
     """Run only explicitly granted evidence steps in a bounded disposable copy.
 
     One Seal covers the whole copy: it is referenced from the source root over
@@ -978,14 +1143,19 @@ def run(root, changed, tools_root, limits):
     it aborts as all gates INCOMPLETE with the FIRST reason and the same removed
     list, and it never reuses evidence from a producer that failed or drifted.
     A failed cleanup is reported separately and still keeps that first reason.
+
+    removals is (paths that are gone, test paths among them the owner accepted);
+    the report lists them as removed_sources and removed_unaccepted, apart from
+    removed, which names what was left out of the work copy.
     """
     try:
         limits = _limits(limits)
     except (ValueError, TypeError, KeyError) as error:
         limits = {"max_bytes": MAX_BYTES, "seconds": SECONDS, "max_workers": WORKERS}
         return _failed_report({"status": verdict.INCOMPLETE, "reasons": [str(error)]}, [], str(error), limits)
-    holder = {"folder": None, "removed": [], "normalized": [], "seal": None}
+    holder = {"folder": None, "removed": [], "normalized": [], "seal": None, "gone": [], "unaccepted": []}
     try:
+        holder["gone"], holder["unaccepted"] = _gone(root, *removals)
         report = _evidence(root, changed, tools_root, limits, holder)
         # Every success and early report return above derives from the filled
         # copy; re-verify the same seal before the report may escape, so a drift
@@ -1000,7 +1170,7 @@ def run(root, changed, tools_root, limits):
                                 _incomplete(str(error)), holder["normalized"], holder["removed"], limits)
     if holder["folder"] is not None:
         report = _released(report, holder["folder"])
-    return report
+    return {**report, "removed_sources": holder["gone"], "removed_unaccepted": holder["unaccepted"]}
 
 
 def _arguments(argv):
@@ -1010,6 +1180,10 @@ def _arguments(argv):
     parser.add_argument("--changed", action="append", default=[])
     parser.add_argument("--changed-from-git", action="store_true",
                         help="add every file git reports as changed or untracked in --root")
+    parser.add_argument("--removed", action="append", default=[],
+                        help="a Python file that is gone, for removals git status no longer shows")
+    parser.add_argument("--accept-removed", action="append", default=[],
+                        help="a removed test file whose removal the owner accepted")
     parser.add_argument("--max-bytes", type=int, default=MAX_BYTES)
     parser.add_argument("--seconds", type=int, default=SECONDS)
     parser.add_argument("--max-workers", type=int, default=WORKERS)
@@ -1023,16 +1197,19 @@ def main(argv):
     args = _arguments(argv)
     limits = {"max_bytes": args.max_bytes, "seconds": args.seconds, "max_workers": args.max_workers}
     limits.update({name: getattr(args, f"allow_{name}") for name in GRANTS})
-    changed = list(args.changed)
+    changed, removed = list(args.changed), list(args.removed)
     if args.changed_from_git:
-        found = preflight.changed_files(Path(args.root))
+        reason = "git could not list the changed files"
+        try:
+            found = preflight.git_changes(Path(args.root))
+        except preflight.TimeLimit as error:
+            found, reason = None, str(error)
         if found is None:
-            reason = "git could not list the changed files"
             report = _failed_report({"status": verdict.INCOMPLETE, "reasons": [reason]}, changed, reason, limits)
             print(verdict.to_json(report))
             return verdict.exit_code(report["verdict"])
-        changed = [*changed, *found]
-    report = run(args.root, changed, args.tools_root, limits)
+        changed, removed = [*changed, *found[0]], [*removed, *found[1]]
+    report = run(args.root, changed, args.tools_root, limits, (removed, args.accept_removed))
     print(verdict.to_json(report))
     return verdict.exit_code(report["verdict"])
 

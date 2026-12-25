@@ -3,7 +3,7 @@
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from . import edn, verdict
 
@@ -104,7 +104,7 @@ def _scan_file(file, blocks, result):
 def _utc(value):
     if value.utcoffset() is None:
         raise ValueError("naive timestamp")
-    return value.astimezone(timezone.utc)
+    return value.astimezone(UTC)
 
 
 def _window(window):
@@ -205,7 +205,8 @@ def _outcomes(label, data, result):
     if survived:
         result.reasons.append(f"{label}: {survived} survived mutation(s)")
     if uncovered:
-        hint = "check coverage, including mutation sites on continuation lines"
+        hint = ("check coverage; if a test does reach the line, it may import another copy of the code than the one"
+                " checked here (how the project has to be installed: ub-gates skill)")
         result.reasons.append(f"{label}: {uncovered} uncovered mutation(s); {hint}")
 
 

@@ -16,6 +16,12 @@ MARKERS = (
     "pytest is missing",
     "Python tests exited",
 )
+# Why: the preflight has already imported coverage with the project .venv, so crapper misses it only when it took a
+# subfolder as the project (its nearest settings file) and found no .venv there; the bare marker does not say so.
+HINTS = {
+    "coverage is missing": " (seen when a changed file is in a subfolder with its own pyproject.toml, setup.cfg, "
+    "setup.py, pytest.ini or tox.ini: such a package cannot be judged from the project root)",
+}
 LCOV_FAILED = "coverage lcov exited"
 NO_DATA = "No data was collected"
 STALE = "coverage data file is missing or not newer than the run"
@@ -136,7 +142,7 @@ def _count_text(counts: tuple[int, int] | None) -> str:
 
 def _complexity_hit(rows: list[dict], mates: list[tuple[str, dict]]) -> bool:
     """True when the complexities of the entry rows differ, as a sorted list, from those of the mates."""
-    # compared as a group: by crapper languages/python.py (not observed in a run) a property getter and its setter share namespace and name
+    # compared as a group: by crapper languages/python.py a property getter and its setter share namespace and name
     return sorted(row["complexity"] for row in rows) != sorted(fn["complexity"] for _, fn in mates)
 
 
@@ -262,8 +268,8 @@ def _incomplete(files: list, reasons: list[str]) -> dict:
 
 
 def _marker_reasons(stderr: str) -> list[str]:
-    """Return one reason per marker found in stderr, in MARKERS order."""
-    return [f"crapper stderr holds: {marker}" for marker in MARKERS if marker in stderr]
+    """Return one reason per marker found in stderr, in MARKERS order, with its hint when it has one."""
+    return [f"crapper stderr holds: {marker}{HINTS.get(marker, '')}" for marker in MARKERS if marker in stderr]
 
 
 def _zero_data(stderr: str) -> bool:

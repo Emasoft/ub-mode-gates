@@ -45,6 +45,15 @@ whose hashes are recorded in the plugin.
    reasons say why), 2 the platform or a step was refused.
 4. If the reason about packages differing from the lock stays after step 2,
    tell the user to move `envs/ub` out of the tool folder, then run step 2 again.
+5. A reason that names a site-packages file means it does not match the
+   `RECORD` of its package. Step 2 reinstalls a changed or lost file; for a file
+   that no `RECORD` lists or that cannot be read, or a reason that stays, tell the user to move
+   `envs/ub` away, then run step 2 again. The check catches accidents only:
+   whoever can write the tool folder can rewrite a `RECORD` too.
+6. A reason that starts with `time limit:` means a check took over 60 seconds, not
+   that the folder is wrong: run the same step again when the machine is less busy.
+   The exit code is 1 from the check, also from the one that ends the build, and 2
+   when the clone of a tool ran out of time.
 
 ## What it never does
 

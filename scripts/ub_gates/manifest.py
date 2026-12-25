@@ -6,11 +6,14 @@ contents of external targets referenced by symlinks.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import stat
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+
+from scripts.ub_gates import fresh
 
 _ENTRY_LIMIT = 100_000
 _CHUNK_SIZE = 64 * 1024
@@ -289,6 +292,25 @@ def checkpoint(
     _require_no_undeclared(observed, sealed, files | directories, admitted)
     return observed
 
+def _entries(directory: Path) -> list[os.DirEntry[str]]:
+    """The entries of one folder; none when it cannot be read, which the next check reports."""
+    try:
+        with os.scandir(directory) as found:
+            return list(found)
+    except OSError:
+        return []
+
+
+def _remove(entry: os.DirEntry[str]) -> None:
+    """Remove a leaf or a whole folder, never through a link; what stays is reported by the next check."""
+    if entry.is_dir(follow_symlinks=False):
+        with contextlib.suppress(OSError):
+            fresh.discard(entry.path)
+        return
+    with contextlib.suppress(OSError):
+        os.unlink(entry.path)
+
+
 class DriftError(RuntimeError):
     """Raised when a Seal observes drift, including a latched earlier reason."""
 
@@ -316,6 +338,27 @@ class Seal:
         if self._first is None:
             self._first = str(error)
         return DriftError(self._first)
+
+    def drop_new(self, keep: Iterable[str]) -> None:
+        """Remove every entry that is not in the seal, except folders with a name in keep, at any depth.
+
+        Why: project tests often leave files behind (.coverage, .hypothesis, reports), and each one would make
+        the run INCOMPLETE. A sealed entry is never touched, so a changed file still counts as drift. Folders of
+        tool results are kept as they are: an unexpected file there has to stop the run, not vanish.
+        """
+        kept = frozenset(keep)
+        # A copy that became a link leads to files that are not ours; the next check refuses it.
+        pending = [] if self._root.is_symlink() else [""]
+        while pending:
+            parent = pending.pop()
+            for entry in _entries(self._root / parent):
+                name = f"{parent}/{entry.name}" if parent else entry.name
+                if entry.name in kept:
+                    continue
+                if name not in self._sealed:
+                    _remove(entry)
+                elif entry.is_dir(follow_symlinks=False):
+                    pending.append(name)
 
     def check(
         self,

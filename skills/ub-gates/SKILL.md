@@ -36,19 +36,38 @@ of the project and prints one JSON verdict. Exit 0 = PASS or NOT_APPLICABLE,
 Run it from outside the project, with the plugin on `PYTHONPATH`:
 
 ```bash
-cd /tmp && PYTHONPATH="${CLAUDE_PLUGIN_ROOT}" python3 -m scripts.ub_gates.adapter \
+cd /tmp && PYTHONPATH="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_DATA}/tools/envs/ub/bin/python" -B -m scripts.ub_gates.adapter \
   --root "${CLAUDE_PROJECT_DIR}" --tools-root "${CLAUDE_PLUGIN_DATA}/tools" \
   --changed-from-git --allow-project-python --allow-collection --allow-baseline \
   --allow-crapper-coverage --allow-mutation-sweep
 ```
 
 - It needs the pinned tool folder: ask the owner to build or check it with `/ub-setup`.
+  Start it with that folder's own Python as above: it needs 3.11 or later, and the
+  `python3` of a Mac can be 3.9.
 - Python projects only. A changed file in any other language makes the run
-  INCOMPLETE, never PASS.
+  INCOMPLETE, never PASS. So does a changed source file in a subfolder with its own
+  `pyproject.toml` (or `setup.cfg`, `setup.py`, `pytest.ini`, `tox.ini` when no
+  `pyproject.toml` is above it): the runner judges one Python project per repository.
+- The tests have to import the project from its own folder. With the code in `src`, install
+  it editable in its `.venv` (as `uv sync` does) or set `pythonpath = ["src"]` for pytest.
+  With a normal install they import the installed copy, and gate 3 fails with uncovered
+  mutants. Never work around that in the code; the README lists more limits.
 - Gate 3 follows the rule below: the mutator cannot tell a failing test from
   a timeout, so the report lists its kills as `unverified_kills` and a PASS may
   rest on them. A survivor or an uncovered line still fails the run.
 - Without `--allow-mutation-sweep`, code that has mutation sites exits 2.
+- A reason that names a `time limit:` (60 seconds for each check before the gates)
+  means that nothing was judged, not that something is wrong: run it again when the
+  machine is less busy.
+- A reason that says `timed out` means that a gate tool ran longer than `--seconds`
+  allows (540 in the automatic check, 600 at most). That gate gave no verdict on the
+  code either. Never shorten, skip or remove a test for it: run it again when the
+  machine is less busy, and tell the owner when it stays.
+- A removed test file makes the run INCOMPLETE. Never remove or rename a test to
+  get a green run: put it back, or ask the owner. Pass `--accept-removed <path>`
+  only when they said that file may go. When only Python files were removed, the
+  tests that are left decide.
 
 ## Automatic check
 

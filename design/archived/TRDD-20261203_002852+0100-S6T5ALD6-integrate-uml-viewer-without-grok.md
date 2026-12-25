@@ -1,10 +1,10 @@
 ---
 trdd-id: S6T5ALD6
 title: Integrate UML Viewer without Grok
-column: blocked
-status: tasked
+column: cancelled
+status: archived
 created: 2026-12-03T00:28:52+0100
-updated: 2026-12-18T09:55:32+0100
+updated: 2026-12-22T22:59:24+0100
 current-owner: user
 created-by: user
 task-type: feature
@@ -42,3 +42,5 @@ Pin and validate license boundary, IR, metrics joins, root and GUI prerequisites
 - 2026-12-18T09:05:45+0100 — column → dev by main-agent@ub-mode-gates.
 2026-12-18 attempt (agent): a worker wrote setup_uml.py and viewer_only.clj. Both screenshots show a blank grey window, so no diagram was proven. The worker relaunched the window repeatedly while debugging, which disturbed the owner; it was stopped and its viewer process killed. No skill, no test, code unreviewed. Set aside uncommitted in scripts_dev/uml-wip. By the exit gate the viewer is not shipped and four-tool acceptance stays blocked. Resume needs the owner to allow viewer windows on screen while debugging.
 - 2026-12-18T09:55:32+0100 — column → blocked by main-agent@ub-mode-gates.
+- 2026-12-22T22:58:39+0100 OWNER DECISION, given in the question dialog. Question: what to do with this card, blocked since 2026-12-18. Answer, verbatim: 'Drop the viewer (Recommended)'. The option said: close the card as cancelled; the gates do not need the viewer, its source has no license so it cannot be shipped, and the README already says it is not included.
+- 2026-12-22T22:59:24+0100 — CANCELLED by user. owner decision of 2026-12-22: drop the viewer.
