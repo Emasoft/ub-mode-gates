@@ -1,10 +1,10 @@
 ---
 trdd-id: TV5SXWG6
 title: Refuse a gate run when a runner file was edited
-column: dev
-status: tasked
+column: complete
+status: archived
 created: 2026-12-23T00:41:41+0100
-updated: 2026-12-25T09:19:24+0100
+updated: 2026-12-25T09:51:58+0100
 current-owner: main-agent@ub-mode-gates
 created-by: main-agent@ub-mode-gates
 task-type: feature
@@ -18,7 +18,7 @@ pre-block-column:
 unblock-when: [trdd:18E5NBUL]
 blocker-probe: git ls-files design
 blocker-holds-if: not-match:archived/.*18E5NBUL
-implementation-commits: [2e543b4, b69d9d9, 9ffcee9, 749bd7b]
+implementation-commits: [2e543b4, b69d9d9, 9ffcee9, 749bd7b, c461523, 08ece64]
 ---
 
 # Refuse a gate run when a runner file was edited
@@ -60,6 +60,7 @@ The warning line is shown live with a plugin that reviews subagents, in the same
 - 2026-12-25T05:08:01+0100 — column → dev by main-agent@ub-mode-gates. proposal reviewed, building
 - 2026-12-25T05:42:22+0100 OWNER, by dialog: on the two mutation sweeps "Run them now (Recommended)" (one after the other, only while enough memory is free, a share the question named, and the owner can stop them at any time); on the message 'timed out after N seconds' "Add the name (Recommended)", before the sweeps.
 - 2026-12-25T09:19:21+0100 THE OWNER'S WORD FOR THE RELEASE, given in a dialog. Question 1: may I release version 0.4.0, that is push one commit to the main branch of Emasoft/ub-mode-gates and then update the installed plugin; told in it that the new parts were shown live only with the plugin loaded from a folder, and that the push skips the pull request rule. Answer, verbatim: "Release and install (Recommended)". Question 2: may the names of test sessions, private folders and log files on TRDD-C5JBSYY1, and the note on three switched plugins, be published. Answer, verbatim: "Publish as they are (Recommended)".
+- 2026-12-25T09:51:58+0100 — COMPLETE by main-agent@ub-mode-gates. exit gate shown, released and installed as 0.4.0 after the word of the owner.
 
 ## Plan for step 0a
 
@@ -80,13 +81,15 @@ The warning line is shown live with a plugin that reviews subagents, in the same
 - 2026-12-25T08:40:47+0100 THE HUNG PROGRAM IS NAMED IN A REAL RUN. The shipped runner ran once on a small test project with a ps first on the PATH that never answers: exit 2, INCOMPLETE, and the shipped message code gave for each of the three gates 'process snapshot failed: ps timed out after 60 seconds', with the hint for a time limit and not the one to fix the code. The same project with the real ps gave PASS. A git that hangs was not tried in a real run; it rests on the tests.
 - 2026-12-25T09:09:53+0100 LIVE ON THE FINAL HOOK CODE, 9 of 9 steps, main transcript read (c461523, loaded from a folder; hooks, runner and lock files equal 749bd7b). (1) gate1.py and requirements.lock of the session's plugin copy got one line more: all three stop blocks named both ('is not the released file') with the remedy to update or reinstall the plugin, no gate started, the stop was then let through NOT verified, and the status said 'not checked, and no gate runs' with both names. With the released files back, byte for byte, the next stop gave PASS and a receipt. (2) A subagent with red work, beside a plugin that reviews subagents: its report came marked NOT VERIFIED at 07:57:47 UTC, and the notice at 07:57:56 held the warning of ub-mode and the reviews of that plugin; the next prompt had the warning again. After the repair the gates gave PASS and the status showed the receipt as current. SO THE EXIT GATE OF THIS CARD IS SHOWN. NEXT: the release checks on the commit with version 0.4.0, then the owner's word.
 - 2026-12-25T09:17:47+0100 RELEASE CHECKS on 6e03272 (version 0.4.0): 23 of 23 pass (gitleaks on history and files, three node test files, plugin validate and test, 16 Python test files). THE LIVE SESSION of 09:09 was read again, every row of the main transcript in which ub-mode speaks, in full: it holds. In its notice the other plugin's reviews of the held subagent stood three times under 'it passed', below the warning of ub-mode. The new parts of this version, the refusal of an edited runner file and the warning line, were shown with ub-mode loaded from a folder only; the skill says so now, and lists what was shown with the installed 0.3.0. NEXT: the word of the owner for the release.
+- 2026-12-25T09:24:29+0100 RELEASED: 0.4.0 is commit 08ece64 on main of Emasoft/ub-mode-gates (one commit on 3458ba8, no force; the server noted again that a rule asks for a pull request). It equals c38d6aa of the work branch but for the one report left out on purpose. The 23 release checks passed on 526a518, which differs from it in this card and that report only; gitleaks and the search for names were repeated on 08ece64. INSTALLED: 0.4.0 at user scope; its files equal the release; the checksum list holds on the installed files; the tool folder in the plugin data folder is still the proven one. NEXT: one live session of the installed version, then this card is closed.
+- 2026-12-25T09:50:24+0100 LIVE ON THE INSTALLED 0.4.0, 14 of 14 steps, every transcript row in which ub-mode speaks and every command result read. enable without a folder took the tool folder of the plugin data folder, shown as proven; a red stop was held three times and then let through NOT verified; commit and push of the red work were refused by ub-mode; a red subagent was held, its report came marked NOT VERIFIED, and the warning stood in the same notice as the other plugin's reviews and in the next two prompts; after the repair and a test-only change the receipt was NOT_APPLICABLE, and commit and push to a local remote went through. NOT SHOWN ON THE INSTALLED COPY: the refusal of an edited runner file, which would mean an edit of the installed files that other sessions use; there the test of the list ran on the installed files, and its hash call named an edited and a missing copy. LIVE it was shown with the same files loaded from a folder. TOO NARROW in the published skill: 'only these were shown' leaves out /ub-setup, the mark OLD TEXT and the refusal of a call that names the state folder, all shown with the installed 0.3.0; corrected on the work branch, public with the next version.
 
 ## Acceptance checklist
 
-- [ ] The mod carries the sha256 of the 16 runner and lock files, and a gate run is refused when one differs, with the name of the file and a remedy; an unchanged set runs as before: tests and live on the final hook code.
-- [ ] A test compares the list with the files byte by byte, and the release checks run it.
-- [ ] Three prompts after a held stop or an unverified report carry the warning line; shown live in the same notice as the quotes of a plugin that reviews subagents.
-- [ ] The status says that no run is in progress now, a hung program is named in the message, README and the ub-mode skill describe all of it with its limits.
-- [ ] The three gates pass on the changed hook files: no duplicate, complexity under 10 with coverage, both mutation sweeps without a survivor.
-- [ ] The release checks pass on the release code.
-- [ ] Released and installed as 0.4.0 after the word of the owner, the installed files equal to the release.
+- [x] The mod carries the sha256 of the 16 runner and lock files, and a gate run is refused when one differs, with the name of the file and a remedy; an unchanged set runs as before: tests and live on the final hook code.
+- [x] A test compares the list with the files byte by byte, and the release checks run it.
+- [x] Three prompts after a held stop or an unverified report carry the warning line; shown live in the same notice as the quotes of a plugin that reviews subagents.
+- [x] The status says that no run is in progress now, a hung program is named in the message, README and the ub-mode skill describe all of it with its limits.
+- [x] The three gates pass on the changed hook files: no duplicate, complexity under 10 with coverage, both mutation sweeps without a survivor.
+- [x] The release checks pass on the release code.
+- [x] Released and installed as 0.4.0 after the word of the owner, the installed files equal to the release.

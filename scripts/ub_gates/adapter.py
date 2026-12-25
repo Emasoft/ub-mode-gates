@@ -312,7 +312,7 @@ def _run(command, folder, env, seconds, sources=()):
     return result, problem, False
 
 
-def _recheck(seal, declarations, result, seconds):
+def _recheck(seal, declarations, result, seconds, step):
     """The drift check after a launch; result is (code, output, timed out), None when nothing came back.
 
     A tool stopped at its limit leaves half of its files, and the drift alone hides that only time ran out. A changed
@@ -323,10 +323,10 @@ def _recheck(seal, declarations, result, seconds):
     except manifest.DriftError as error:
         if result is None or not result[2] or not str(error).startswith("undeclared manifest "):
             raise
-        raise manifest.DriftError(f"timed out after {seconds} s; left behind: {error}") from error
+        raise manifest.DriftError(f"{step}: timed out after {seconds} s; left behind: {error}") from error
 
 
-def _sealed_run(seal, command, folder, env, seconds, sources=(), output_files=(), output_dirs=(), runs_tests=False):
+def _sealed_run(seal, command, folder, env, seconds, sources=(), output_files=(), output_dirs=(), runs_tests=False, *, step):
     """Launch one runner inside a Seal, declaring exactly what it may add.
 
     The declarations are mandatory at both boundaries: proof of absence before
@@ -337,6 +337,8 @@ def _sealed_run(seal, command, folder, env, seconds, sources=(), output_files=()
 
     runs_tests marks a launch that runs the project tests: the new files they
     leave are removed before the re-check, except among the tool results.
+    step names the launch in the reason of a time limit: that reason stands
+    under all three gates, so without a name nobody can tell which one it was.
     """
     declarations = {"allowed_files": output_files, "allowed_dirs": output_dirs}
     seal.before(**declarations)
@@ -347,7 +349,7 @@ def _sealed_run(seal, command, folder, env, seconds, sources=(), output_files=()
     finally:
         if runs_tests:
             seal.drop_new(fresh.KEEP)
-        _recheck(seal, declarations, result, seconds)
+        _recheck(seal, declarations, result, seconds, step)
 
 
 def _mutation_path(namespace):
@@ -576,7 +578,8 @@ def _failed_report(pre, changed, reason, limits, removed=()):
 
 def _collect(folder, changed, interpreter, env, limits, seal):
     command = [interpreter, "-B", "-m", "pytest", "--collect-only", "-q"]
-    result, issue, _modified = _sealed_run(seal, command, folder, env, limits["seconds"], changed, runs_tests=True)
+    result, issue, _modified = _sealed_run(seal, command, folder, env, limits["seconds"], changed, runs_tests=True,
+                                           step="test collection")
     if issue:
         return None, issue
     code, output, timed_out = result
@@ -591,7 +594,8 @@ def _collect(folder, changed, interpreter, env, limits, seal):
 def _baseline_run(folder, interpreter, env, limits, changed, seal):
     """(status, reason, exit code) of the project tests; the code is None when they did not finish."""
     command = [interpreter, "-B", "-m", "pytest"]
-    result, issue, _modified = _sealed_run(seal, command, folder, env, limits["seconds"], changed, runs_tests=True)
+    result, issue, _modified = _sealed_run(seal, command, folder, env, limits["seconds"], changed, runs_tests=True,
+                                           step="project tests")
     if issue:
         return verdict.INCOMPLETE, issue, None
     code, output, timed_out = result
@@ -615,7 +619,8 @@ def _tool_result(folder, command, files, tools_root, limits, seal, guard=()):
     _require_inputs(folder, files, guard)
     guarded = sorted(set(guard) | set(files))
     result, issue, _modified = _sealed_run(seal, _helper(tools_root, folder, command, files), folder,
-                                           _environment(tools_root, folder), limits["seconds"], guarded)
+                                           _environment(tools_root, folder), limits["seconds"], guarded,
+                                           step=f"{command} helper")
     if issue:
         raise ValueError(issue)
     code, output, timed_out = result
@@ -693,7 +698,7 @@ def _crapper_launch(folder, sources, tools_root, limits, seal):
     command, env = _tool_command(tools_root, "crapper", "--threshold", "10", *sources), _environment(tools_root, folder)
     # runs_tests on the first line of the call: a mutation site on a later line counts as uncovered.
     result, issue, _modified = _sealed_run(seal, command, folder, env, limits["seconds"], sources, runs_tests=True,
-                                           output_files=declarations)
+                                           output_files=declarations, step="crapper")
     if issue:
         return started, result, issue
     code, output, timed_out = result
@@ -907,7 +912,8 @@ def _g3_sweep(folder, sources, tools_root, limits, seal, scanned):
                               "--test-command", _fresh_command(tools_root, folder), *sources)
     env = _environment(tools_root, folder)
     sweep, issue, _modified = _sealed_run(seal, sweep_cmd, folder, env, limits["seconds"], sources, runs_tests=True,
-                                          output_files=declarations, output_dirs=("target/mutation-workers",))
+                                          output_files=declarations, output_dirs=("target/mutation-workers",),
+                                          step="mutation sweep")
     after = datetime.now(UTC)
     if issue:
         return _gate(verdict.INCOMPLETE, issue)
@@ -922,7 +928,7 @@ def _g3_scan(folder, sources, tools_root, limits, seal):
     """One sealed mutator --scan: (scan result, problem), problem is None when the scan can be trusted."""
     scan_cmd = _tool_command(tools_root, "mutator", "--scan", *sources)
     scan, issue, _modified = _sealed_run(seal, scan_cmd, folder, _environment(tools_root, folder),
-                                         limits["seconds"], sources)
+                                         limits["seconds"], sources, step="mutation scan")
     return scan, _scan_problem(scan, issue)
 
 

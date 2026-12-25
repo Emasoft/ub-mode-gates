@@ -529,11 +529,11 @@ def test_a_process_that_names_the_scratch_folder_only_is_none_of_the_copy(tmp_pa
     assert adapter._scratch(folder).parent == folder.parent and adapter._scratch(folder).name.startswith(workcopy.PREFIX)
 
 
-def _refused_helper(folder, tools, limits):
+def _refused_helper(folder, tools, limits, command="functions"):
     folder.mkdir()
     (folder / "x.py").write_text("x = 1\n", encoding="utf-8")
     with pytest.raises(ValueError, match="stopped by the test"):
-        adapter._tool_result(folder, "functions", ["x.py"], tools, limits, None)
+        adapter._tool_result(folder, command, ["x.py"], tools, limits, None)
 
 
 @pytest.mark.parametrize("step, kind, launches", [
@@ -604,7 +604,7 @@ def test_sealed_run_source_mutation_then_exception_still_latches(tmp_path, monke
 
     monkeypatch.setattr(adapter.workcopy, "run", mutate_then_raise)
     with pytest.raises(manifest.DriftError) as caught:
-        adapter._sealed_run(seal, ["runner"], folder, {}, 1, ["x.py"], ("out/result.txt",))
+        adapter._sealed_run(seal, ["runner"], folder, {}, 1, ["x.py"], ("out/result.txt",), step="runner")
     # The latched drift must win over the runner exception, and the later
     # re-check must refuse without ever observing again.
     assert "runner exploded" not in str(caught.value)
@@ -621,7 +621,7 @@ def test_sealed_run_source_mutation_then_timeout_result_latches(tmp_path, monkey
 
     monkeypatch.setattr(adapter.workcopy, "run", mutate_then_timeout)
     with pytest.raises(manifest.DriftError, match="^sealed manifest entry changed or missing: x.py$"):
-        adapter._sealed_run(seal, ["runner"], folder, {}, 1, ["x.py"], ("out/result.txt",))
+        adapter._sealed_run(seal, ["runner"], folder, {}, 1, ["x.py"], ("out/result.txt",), step="runner")
     # A timed-out result is evidence too, so the drift must replace it rather
     # than be reported in place of it.
     with pytest.raises(manifest.DriftError):
@@ -629,7 +629,7 @@ def test_sealed_run_source_mutation_then_timeout_result_latches(tmp_path, monkey
 
 
 @pytest.mark.parametrize("outcome, reason", [
-    ((-9, "", True), "timed out after 7 s; left behind: undeclared manifest directory: target"),
+    ((-9, "", True), "walk helper: timed out after 7 s; left behind: undeclared manifest directory: target"),
     ((1, "", False), "undeclared manifest directory: target"),
     (OSError("no fork"), "undeclared manifest directory: target"),
 ])
@@ -645,7 +645,7 @@ def test_sealed_run_names_the_time_limit_before_what_the_stopped_tool_left(tmp_p
 
     monkeypatch.setattr(adapter.workcopy, "run", leave_half)
     with pytest.raises(manifest.DriftError) as caught:
-        adapter._sealed_run(seal, ["runner"], folder, {}, 7, ["x.py"], ("target/result.txt",))
+        adapter._sealed_run(seal, ["runner"], folder, {}, 7, ["x.py"], ("target/result.txt",), step="walk helper")
     assert str(caught.value) == reason
 
 
@@ -660,12 +660,12 @@ def test_sealed_run_clean_exact_producer_output_returns_result(tmp_path, monkeyp
         return 0, "clean", False
 
     monkeypatch.setattr(adapter.workcopy, "run", clean_producer)
-    assert adapter._sealed_run(seal, ["runner"], folder, {}, 1, ["x.py"], ("out/result.txt",)) == (
+    assert adapter._sealed_run(seal, ["runner"], folder, {}, 1, ["x.py"], ("out/result.txt",), step="runner") == (
         (0, "clean", False), None, False)
     assert len(launches) == 1
     assert seal.read_bytes("out/result.txt") == b"ok\n"
     with pytest.raises(manifest.DriftError):
-        adapter._sealed_run(seal, ["runner"], folder, {}, 1, ["x.py"], ("out/result.txt",))
+        adapter._sealed_run(seal, ["runner"], folder, {}, 1, ["x.py"], ("out/result.txt",), step="runner")
     assert len(launches) == 1
 
 @pytest.fixture(autouse=True)
@@ -699,7 +699,7 @@ def test_sealed_run_of_project_tests_drops_the_files_they_left(tmp_path, monkeyp
     folder, seal = _sealed_folder(tmp_path)
     monkeypatch.setattr(adapter.fresh, "KEEP", ("out",))
     monkeypatch.setattr(adapter.workcopy, "run", _messy_run(folder))
-    result = adapter._sealed_run(seal, ["pytest"], folder, {}, 1, ["x.py"], ("out/result.txt",), runs_tests=True)
+    result = adapter._sealed_run(seal, ["pytest"], folder, {}, 1, ["x.py"], ("out/result.txt",), runs_tests=True, step="tests")
     assert result == ((0, "done", False), None, False)
     assert sorted(path.name for path in folder.iterdir()) == ["out", "x.py"]
     assert seal.read_bytes("out/result.txt") == b"ok\n"
@@ -709,29 +709,31 @@ def test_sealed_run_of_a_tool_still_refuses_a_new_file(tmp_path, monkeypatch):
     folder, seal = _sealed_folder(tmp_path)
     monkeypatch.setattr(adapter.workcopy, "run", _messy_run(folder))
     with pytest.raises(manifest.DriftError, match="undeclared manifest entry: .coverage"):
-        adapter._sealed_run(seal, ["scan"], folder, {}, 1, ["x.py"], ("out/result.txt",))
+        adapter._sealed_run(seal, ["scan"], folder, {}, 1, ["x.py"], ("out/result.txt",), step="scan")
 
 
-@pytest.mark.parametrize("step, expected", [
-    (lambda folder, tools, limits: adapter._collect(folder, ["x.py"], "python", {}, limits, None), True),
-    (lambda folder, tools, limits: adapter._baseline_run(folder, "python", {}, limits, ["x.py"], None), True),
-    (lambda folder, tools, limits: adapter._crapper_launch(folder, ["x.py"], tools, limits, None), True),
-    (lambda folder, tools, limits: adapter._g3_sweep(folder, ["x.py"], tools, limits, None, ("digest", (), None)), True),
-    (lambda folder, tools, limits: adapter._g3_scan(folder, ["x.py"], tools, limits, None), False),
-    (_refused_helper, False),
+@pytest.mark.parametrize("step, expected, name", [
+    (lambda folder, tools, limits: adapter._collect(folder, ["x.py"], "python", {}, limits, None), True, "test collection"),
+    (lambda folder, tools, limits: adapter._baseline_run(folder, "python", {}, limits, ["x.py"], None), True, "project tests"),
+    (lambda folder, tools, limits: adapter._crapper_launch(folder, ["x.py"], tools, limits, None), True, "crapper"),
+    (lambda folder, tools, limits: adapter._g3_sweep(folder, ["x.py"], tools, limits, None, ("digest", (), None)), True, "mutation sweep"),
+    (lambda folder, tools, limits: adapter._g3_scan(folder, ["x.py"], tools, limits, None), False, "mutation scan"),
+    (_refused_helper, False, "functions helper"),
+    (lambda *place: _refused_helper(*place, "walk"), False, "walk helper"),
+    (lambda *place: _refused_helper(*place, "duplicates"), False, "duplicates helper"),
 ])
-def test_only_a_launch_that_runs_project_tests_may_leave_files(tmp_path, monkeypatch, step, expected):
+def test_only_a_launch_that_runs_project_tests_may_leave_files_and_each_has_a_name(tmp_path, monkeypatch, step, expected, name):
     seen = []
 
-    def sealed_run(*_args, runs_tests=False, **_kwargs):
-        seen.append(runs_tests)
+    def sealed_run(*_args, step, runs_tests=False, **_kwargs):
+        seen.append((runs_tests, step))
         return None, "stopped by the test", None
 
     monkeypatch.setattr(adapter, "_require_clean_storage", lambda *_args: None)
     monkeypatch.setattr(adapter, "_require_coverage", lambda *_args: None)
     monkeypatch.setattr(adapter, "_sealed_run", sealed_run)
     step(tmp_path / "copy", tmp_path / "tools", {"seconds": 1, "max_workers": 1})
-    assert seen == [expected]
+    assert seen == [(expected, name)]
 
 
 def _production_root(tmp_path):

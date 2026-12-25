@@ -226,10 +226,14 @@ blocked; an edited runner file and an edited lock file named and refused, and th
 passing again with the released files back; the warning that names a held subagent, in the
 same notice as the quotes of another plugin.
 
-With the installed plugin (version 0.3.0) only these were shown: enable, status and
-disable; a red stop, commit, push and subagent held or refused; a pass of the gates; other
-plugins before it whose stop hooks failed. All other cases were shown with ub-mode loaded
-from a folder. Not shown live: bypass permissions mode, the Desktop app and IDE extensions.
+With the installed plugin, versions 0.3.0 and 0.4.0, these were shown: enable, status and
+disable; a red stop, commit, push and subagent held or refused, and the report of that
+subagent marked; commit and push let through with a receipt. With 0.3.0 also `/ub-setup`,
+a pass of all gates on changed code, a call refused that names the state folder, the mark
+OLD TEXT, and other plugins before it whose stop hooks failed. With 0.4.0 also the warning
+that names a held subagent, in three prompts. All other cases, the edited runner file
+among them, were shown with ub-mode loaded from a folder. Not shown live: bypass
+permissions mode, the Desktop app and IDE extensions.
 
 ## Troubleshooting
 

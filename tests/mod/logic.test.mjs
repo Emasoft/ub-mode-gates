@@ -232,6 +232,15 @@ test('a block asks for no change of code or tests when only a time limit stopped
     assert.match(text, KEEP)
   }
   assert.match(L.cachedMessage({ kind: 'red', verdict: 'INCOMPLETE', lines: [drift] }), TIME)
+  // The runner names the step that ran out of time and gives that one reason to the preflight and to all three gates.
+  for (const step of ['test collection', 'project tests', 'functions helper', 'walk helper', 'duplicates helper', 'crapper', 'mutation scan', 'mutation sweep']) {
+    const reasons = [`${step}: timed out after 540 s; left behind: undeclared manifest directory: target`]
+    const part = { status: 'INCOMPLETE', reasons }
+    const text = block('INCOMPLETE', ...L.summarizeReport({ verdict: 'INCOMPLETE', preflight: part, gates: { g1: part, g2: part, g3: part } }))
+    assert.equal(text.split(`INCOMPLETE: ${reasons[0]}`).length, 5, text)
+    assert.match(text, TIME, step)
+    assert.doesNotMatch(text, FIX, step)
+  }
   // Gate 3 cannot start without the coverage of gate 1. That is no reason of its own, unless it stands alone.
   const follows = 'Gate 3 mutator (no survivors, no uncovered lines) INCOMPLETE: verified fresh coverage is required for --use-existing-coverage'
   assert.doesNotMatch(block('INCOMPLETE', timed[2], follows), FIX)
