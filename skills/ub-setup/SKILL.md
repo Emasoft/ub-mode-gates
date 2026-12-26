@@ -7,7 +7,7 @@ description: >
   the tool folder is missing or is not the proven one. Does not run the gates.
   Only the person runs it (/ub-setup); the model cannot load it.
 disable-model-invocation: true
-allowed-tools: Bash(PYTHONPATH="${CLAUDE_PLUGIN_ROOT}" python3 -m scripts.ub_gates.setup_tools *)
+allowed-tools: Bash(python3 -I -B "${CLAUDE_PLUGIN_ROOT}/scripts/ub_gates/start_setup.py" --root "${CLAUDE_PLUGIN_DATA}/tools" --check), Bash(python3 -I -B "${CLAUDE_PLUGIN_ROOT}/scripts/ub_gates/start_setup.py" --root "${CLAUDE_PLUGIN_DATA}/tools")
 ---
 
 # ub-setup
@@ -28,16 +28,19 @@ whose hashes are recorded in the plugin.
 
 ## Steps
 
-1. Check first. Exit 0 means the folder is already the proven one; stop there.
+Run both commands as they are written, with nothing before or after them: this form is
+allowed without a question. `-I` keeps the project out: a package named `scripts` in the
+current folder or on `PYTHONPATH` is not run.
 
+1. Check first. Exit 0 means the folder is already the proven one; stop there.
    ```bash
-   PYTHONPATH="${CLAUDE_PLUGIN_ROOT}" python3 -m scripts.ub_gates.setup_tools --root "${CLAUDE_PLUGIN_DATA}/tools" --check
+   python3 -I -B "${CLAUDE_PLUGIN_ROOT}/scripts/ub_gates/start_setup.py" --root "${CLAUDE_PLUGIN_DATA}/tools" --check
    ```
 
 2. Otherwise build it. It is safe to run again after an interruption.
 
    ```bash
-   PYTHONPATH="${CLAUDE_PLUGIN_ROOT}" python3 -m scripts.ub_gates.setup_tools --root "${CLAUDE_PLUGIN_DATA}/tools"
+   python3 -I -B "${CLAUDE_PLUGIN_ROOT}/scripts/ub_gates/start_setup.py" --root "${CLAUDE_PLUGIN_DATA}/tools"
    ```
 
 3. Read the JSON it prints. `"ok": true` is success; `reasons` lists what is

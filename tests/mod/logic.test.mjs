@@ -149,13 +149,12 @@ test('changeKind: clean, no-python (other source named), gate', () => {
 
 test('adapterArgv runs the pinned interpreter, grants every step and adds the paths changed since the receipt', () => {
   const argv = L.adapterArgv('/tools/envs/ub/bin/python', ROOT, '/tools', ['pkg/a.py', 'b.py'])
-  assert.deepEqual(argv.slice(0, 4), ['/tools/envs/ub/bin/python', '-B', '-m', 'scripts.ub_gates.adapter'])
-  for (const flag of L.GRANT_FLAGS) assert.ok(argv.includes(flag), flag)
-  assert.ok(argv.includes('--changed-from-git'))
-  assert.equal(argv[argv.indexOf('--root') + 1], ROOT)
-  assert.equal(argv[argv.indexOf('--tools-root') + 1], '/tools')
-  assert.equal(argv[argv.indexOf('--seconds') + 1], String(L.LAUNCH_SECONDS))
-  assert.deepEqual(argv.filter((_, i) => argv[i - 1] === '--changed'), ['pkg/a.py', 'b.py'])
+  // The whole command line in literals: a grant flag dropped from the module's own list has to fail here.
+  assert.deepEqual(argv, [
+    '/tools/envs/ub/bin/python', '-B', '-m', 'scripts.ub_gates.adapter',
+    '--root', '/work/project', '--tools-root', '/tools', '--changed-from-git', '--changed', 'pkg/a.py', '--changed', 'b.py',
+    '--seconds', '540', '--allow-project-python', '--allow-collection', '--allow-baseline', '--allow-crapper-coverage', '--allow-mutation-sweep',
+  ])
   assert.equal(L.adapterArgv('p', ROOT, '/t').includes('--changed'), false)
   assert.ok(L.LAUNCH_SECONDS * 1000 < L.RUN_TIMEOUT_MS, 'one launch fits inside the run timeout')
   assert.ok(L.RUN_TIMEOUT_MS <= 600000, 'within the $.process.run cap')
@@ -315,7 +314,7 @@ test('interpretToolCheck: only exit 0 with ok true is the proven folder', () => 
 test('lockInfo: a fresh lock holds, an old or unreadable one has expired', () => {
   const text = L.lockText('s1', 1000)
   assert.deepEqual(L.lockInfo(text, 2000), { expired: false, owner: 's1', startedAt: 1000 })
-  assert.equal(L.lockInfo(text, 1000 + L.LOCK_TTL_MS + 1).expired, true)
+  assert.equal(L.lockInfo(text, 1000 + 660000 + 1).expired, true)
   assert.equal(L.lockInfo('{', 0).expired, true)
 })
 
@@ -486,7 +485,7 @@ test('a long report never cuts off what to do about it', () => {
   const gate = (...own) => ({ status: 'INCOMPLETE', reasons: own })
   const lines = L.summarizeReport({ preflight: gate(...reasons), gates: { g1: gate(...reasons), g2: gate(...reasons), g3: gate(late, 'changed path is not a regular file: vendor/') } })
   const text = L.blockMessage({ verdict: 'INCOMPLETE', lines, cached: true })
-  assert.equal(text.length, L.MAX_MESSAGE_CHARS)
+  assert.equal(text.length, 3500)
   assert.match(text, /^ub-mode: the UB gates are still INCOMPLETE/)
   assert.match(text, /\.\.\.\nA time limit stopped a gate, .* Do not delete it: .* Fix the code or its tests .* only the owner can\.$/)
 })
@@ -494,7 +493,7 @@ test('a long report never cuts off what to do about it', () => {
 test('messages stay short, name the verdict and never claim a pass', () => {
   const many = Array.from({ length: 500 }, (_, i) => `reason ${i}`)
   const block = L.blockMessage({ verdict: 'FAIL', lines: many, cached: false })
-  assert.ok(block.length <= L.MAX_MESSAGE_CHARS)
+  assert.ok(block.length <= 3500)
   assert.match(block, /verdict FAIL/)
   assert.match(L.blockMessage({ verdict: 'FAIL', lines: [], cached: true }), /nothing was rerun/)
   assert.match(L.unavailableMessage(['x']), /not verified and no receipt was written/)
@@ -587,9 +586,9 @@ test('clean cuts above 400 characters and clip above MAX_MESSAGE_CHARS, keeping 
   const at400 = 'b' + 'a'.repeat(399)
   assert.equal(L.clean(at400), at400)
   assert.equal(L.clean(at400 + 'a'), 'b' + 'a'.repeat(396) + '...')
-  const atMax = 'b' + 'a'.repeat(L.MAX_MESSAGE_CHARS - 1)
+  const atMax = 'b' + 'a'.repeat(3499)
   assert.equal(L.clip(atMax), atMax)
-  assert.equal(L.clip(atMax + 'a'), 'b' + 'a'.repeat(L.MAX_MESSAGE_CHARS - 4) + '...')
+  assert.equal(L.clip(atMax + 'a'), 'b' + 'a'.repeat(3496) + '...')
 })
 
 test('summarizeReport lists only what did not pass, with exact counts', () => {
@@ -629,7 +628,7 @@ test('an unknown verdict and a tool check with no reasons get their own reason',
 })
 
 test('lockInfo: a lock is live up to its deadline; one with no number deadline has expired', () => {
-  assert.equal(L.lockInfo(L.lockText('s1', 1000), 1000 + L.LOCK_TTL_MS).expired, false)
+  assert.equal(L.lockInfo(L.lockText('s1', 1000), 1000 + 660000).expired, false)
   const expired = { expired: true, owner: '', startedAt: 0 }
   for (const text of ['{', '{"startedAt":1,"owner":"o"}', '{"deadline":"9","startedAt":1}']) assert.deepEqual(L.lockInfo(text, 5), expired, text)
 })

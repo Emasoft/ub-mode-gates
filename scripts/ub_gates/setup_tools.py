@@ -5,7 +5,8 @@ install needs one reproducible way to make that folder on a user's machine. It n
 compiles nothing: the dependencies are hash-pinned wheels and the grammar is a prebuilt bundle whose
 hashes are recorded in tools/lock/grammar.lock.json. The grammar lock was made on macOS with Apple
 silicon, so that is the only supported platform; any other one is refused before anything is fetched.
-It never deletes: a folder it did not make is reported, not replaced.
+A folder it did not make is reported, never deleted or replaced. Inside the tool env it repairs what it installs
+and deletes the two files of STRAY.
 """
 
 import argparse
@@ -20,7 +21,10 @@ from pathlib import Path
 from . import preflight
 
 REPOS = {name: f"https://github.com/unclebob/{name}.git" for name in preflight.PINS}
-LOCK_DIR = Path(__file__).resolve().parents[2] / "tools" / "lock"
+# Every command starts here and not in the project: uv takes its settings from the uv.toml or pyproject.toml it finds
+# from the current folder upwards, so a project could choose where the packages and the Python come from.
+PLUGIN = Path(__file__).resolve().parents[2]
+LOCK_DIR = PLUGIN / "tools" / "lock"
 PYTHON_VERSION = "3.13"
 TIMEOUT = 900
 SUPPORTED = ("darwin", "arm64")
@@ -53,7 +57,7 @@ def _run(command, env=None):
         # Why: every caller passes a list built from fixed names and paths this module resolved; no shell.
         # ubs:ignore[python.taint.command]
         done = subprocess.run(command, capture_output=True, errors="replace", timeout=TIMEOUT,
-                              env=env or _env(), check=False)
+                              env=env or _env(), cwd=PLUGIN, check=False)
     except (subprocess.TimeoutExpired, OSError) as error:
         raise SetupError(f"{command[0]}: {error}") from error
     if done.returncode:
@@ -85,6 +89,24 @@ def fetch_tool(root, name):
         raise SetupError(f"{name}: the clone is not at the pinned commit {pin}")
 
 
+# An older uv (seen with 0.7.12, not with 0.13.9) writes these into each new env, and no package RECORD lists them,
+# so the preflight would refuse the env for good.
+STRAY = ("_virtualenv.py", "_virtualenv.pth")
+
+
+def _site_without_stray(root):
+    """The site-packages folder of the tool env with the files of STRAY taken out; None when it is not one folder.
+
+    Only those files are deleted: uv itself puts them in, and moving the env away brings them back. Any other
+    unlisted file is left for preflight.tool_env_reasons to report.
+    """
+    site, _ = preflight._site_listing(root)
+    if site is not None:
+        for name in STRAY:
+            (site / name).unlink(missing_ok=True)
+    return site
+
+
 def make_env(root, lock=LOCK_DIR):
     """The tool interpreter holding exactly the hash-pinned requirements; an env already locked and intact is kept.
 
@@ -93,14 +115,13 @@ def make_env(root, lock=LOCK_DIR):
     uv pip sync takes the lock as a positional file: it refuses -r (uv 0.13.9). --link-mode copy gives the
     env its own copy of every file, so an edit in the env never reaches uv's cache and the reverse. A listed
     file that is missing or differs from its RECORD needs --reinstall --no-cache: a plain --reinstall was
-    tested and put the altered file back from uv's cache. Nothing is deleted here; an unlisted file is left
-    for preflight.tool_env_reasons to report.
+    tested and put the altered file back from uv's cache.
     """
     python = root / preflight.TOOL_PYTHON
     if not python.is_file():
         _run(["uv", "venv", "--python", PYTHON_VERSION, str(root / "envs" / "ub")])
     requirements = lock / "requirements.lock"
-    site, _ = preflight._site_listing(root)
+    site = _site_without_stray(root)
     listed_bad = preflight.files_intact(site)[0] if site is not None else None
     if site is not None and listed_bad is None and preflight.packages_locked(site, requirements):
         return

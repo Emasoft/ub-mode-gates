@@ -625,15 +625,15 @@ about it is stated here.
   automatic check does that by itself after a pause.
 - Isolation is for a careless agent, not a hostile one.
 
-Run it by hand from outside the project, with the plugin on `PYTHONPATH` and the
+Run it by hand from the plugin folder, with the plugin on `PYTHONPATH` and the
 Python of the tool folder (the runner needs 3.11 or later; the `python3` of a
 Mac can be 3.9):
 
 ```bash
-cd /tmp && PYTHONPATH=<plugin folder> <tool folder>/envs/ub/bin/python -B -m scripts.ub_gates.adapter \
+(cd <plugin folder> && PYTHONPATH=<plugin folder> <tool folder>/envs/ub/bin/python -B -m scripts.ub_gates.adapter \
   --root <project> --tools-root <tool folder> --changed-from-git \
   --allow-project-python --allow-collection --allow-baseline \
-  --allow-crapper-coverage --allow-mutation-sweep
+  --allow-crapper-coverage --allow-mutation-sweep)
 ```
 
 `--changed-from-git` adds every file git reports as changed, untracked or

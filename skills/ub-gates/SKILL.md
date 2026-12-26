@@ -33,13 +33,13 @@ mutator --max-workers 1 <changed paths>  # Gate 3: run them (exit 0 = all killed
 The plugin ships a runner that runs the same three gates in a throwaway copy
 of the project and prints one JSON verdict. Exit 0 = PASS or NOT_APPLICABLE,
 1 = a gate failed, 2 = incomplete (a gate or a prerequisite could not run).
-Run it from outside the project, with the plugin on `PYTHONPATH`:
+Run it from the plugin folder, never from the project or a folder others can write to:
 
 ```bash
-cd /tmp && PYTHONPATH="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_DATA}/tools/envs/ub/bin/python" -B -m scripts.ub_gates.adapter \
+(cd "${CLAUDE_PLUGIN_ROOT}" && PYTHONPATH="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_DATA}/tools/envs/ub/bin/python" -B -m scripts.ub_gates.adapter \
   --root "${CLAUDE_PROJECT_DIR}" --tools-root "${CLAUDE_PLUGIN_DATA}/tools" \
   --changed-from-git --allow-project-python --allow-collection --allow-baseline \
-  --allow-crapper-coverage --allow-mutation-sweep
+  --allow-crapper-coverage --allow-mutation-sweep)
 ```
 
 - It needs the pinned tool folder: ask the owner to build or check it with `/ub-setup`.

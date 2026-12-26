@@ -14,6 +14,7 @@ import { RUNNER_SUMS } from '../../hooks/runner-sums.mjs'
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const RUNNER = 'scripts/ub_gates'
 const LOCKS = 'tools/lock' // the tool check goes by the versions and hashes in here
+const PACKAGE = 'scripts/__init__.py' // loaded at every start of the runner
 const run = (root) => {
   const [program, ...args] = sumsArgv(root, RUNNER_SUMS)
   return { exitCode: 0, stdout: execFileSync(program, args, { encoding: 'utf8' }), stderr: '' }
@@ -21,7 +22,7 @@ const run = (root) => {
 
 test('the list holds the sum of every runner and lock file: after a change of one, bring hooks/runner-sums.mjs up to date', () => {
   const inside = (folder, wanted) => readdirSync(join(REPO, folder)).filter(wanted).sort().map((name) => `${folder}/${name}`)
-  const files = [...inside(RUNNER, (name) => name.endsWith('.py')), ...inside(LOCKS, () => true)]
+  const files = [PACKAGE, ...inside(RUNNER, (name) => name.endsWith('.py')), ...inside(LOCKS, () => true)]
   const sums = Object.fromEntries(files.map((name) => [name, createHash('sha256').update(readFileSync(join(REPO, name))).digest('hex')]))
   assert.deepEqual({ ...RUNNER_SUMS }, sums)
 })
@@ -30,7 +31,7 @@ test('the real hash call passes the released files and names an edited and a mis
   assert.deepEqual(interpretSums(run(REPO), RUNNER_SUMS), { ok: true, reasons: [] })
   const copy = mkdtempSync(join(tmpdir(), 'ub-sums-'))
   try {
-    for (const folder of [RUNNER, LOCKS]) cpSync(join(REPO, folder), join(copy, folder), { recursive: true })
+    for (const part of [RUNNER, LOCKS, PACKAGE]) cpSync(join(REPO, part), join(copy, part), { recursive: true })
     writeFileSync(join(copy, LOCKS, 'requirements.lock'), '\n', { flag: 'a' })
     rmSync(join(copy, RUNNER, 'edn.py'))
     assert.deepEqual(interpretSums(run(copy), RUNNER_SUMS).reasons, [

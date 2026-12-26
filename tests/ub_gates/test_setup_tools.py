@@ -56,6 +56,14 @@ def test_run_returns_output_and_passes_the_given_environment():
     assert setup_tools._run([sys.executable, "-c", code], env) == "seen\n"
 
 
+def test_run_starts_in_the_plugin_folder_and_not_in_the_project(tmp_path, monkeypatch):
+    # uv reads the settings of the folder it starts in; a uv.toml of the project once ended the setup.
+    monkeypatch.chdir(tmp_path)
+    folder = setup_tools._run([sys.executable, "-c", "import os; print(os.getcwd())"]).strip()
+    # The folder of the module and not of this file: mutator runs the module from a copy.
+    assert Path(folder) == Path(setup_tools.__file__).resolve().parents[2]
+
+
 def test_run_turns_a_failing_command_into_setup_error_with_its_exit_and_stderr():
     code = "import sys; sys.stderr.write('boom'); sys.exit(3)"
     with pytest.raises(setup_tools.SetupError) as error:
@@ -236,6 +244,37 @@ def test_make_env_creates_the_venv_then_syncs_the_hashed_requirements(tmp_path, 
         ["uv", "venv", "--python", "3.13", str(tmp_path / "envs" / "ub")],
         _sync(tmp_path),
     ]
+
+
+def test_make_env_takes_out_the_two_files_of_an_older_uv_and_nothing_else(tmp_path, monkeypatch):
+    # uv 0.7.12 writes them, and moving the env away, the remedy of the preflight, brought them back.
+    site = _locked_env(tmp_path, "tree_sitter-0.27.0.dist-info", "b-2.dist-info")
+    for name in ("_virtualenv.py", "_virtualenv.pth", "other.pth"):
+        (site / name).write_text("x = 1\n", encoding="utf-8")
+    runs = _Runs()
+    monkeypatch.setattr(setup_tools, "_run", runs)
+    setup_tools.make_env(tmp_path, tmp_path / "lock")
+    assert not (site / "_virtualenv.py").exists() and not (site / "_virtualenv.pth").exists()
+    assert (site / "other.pth").exists() and runs.calls == []
+
+
+def test_make_env_takes_the_two_files_out_of_an_env_that_uv_has_just_made(tmp_path, monkeypatch):
+    site = tmp_path / "envs" / "ub" / "lib" / "python3.13" / "site-packages"
+    runs = _Runs()
+
+    def older_uv(command, env=None):
+        if command[:2] == ["uv", "venv"]:
+            site.mkdir(parents=True)
+            for name in ("_virtualenv.py", "_virtualenv.pth"):
+                (site / name).write_text("x = 1\n", encoding="utf-8")
+        return runs(command, env)
+
+    monkeypatch.setattr(setup_tools, "_run", older_uv)
+    (tmp_path / "lock").mkdir()
+    (tmp_path / "lock" / "requirements.lock").write_text("b==2\n")
+    setup_tools.make_env(tmp_path, tmp_path / "lock")
+    assert list(site.iterdir()) == []
+    assert [call[0][:3] for call in runs.calls] == [["uv", "venv", "--python"], ["uv", "pip", "sync"]]
 
 
 def test_write_pth_lists_the_three_tool_source_folders(tmp_path, monkeypatch):

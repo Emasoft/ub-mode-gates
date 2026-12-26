@@ -2,6 +2,7 @@
 // starts one, because an edited runner file changes the next verdict and nothing else would say so. It catches a careless
 // edit; whoever edits on purpose can edit this list too. tests/mod/runner-sums.test.mjs fails when a file changed and this did not.
 export const RUNNER_SUMS = Object.freeze({
+  'scripts/__init__.py': '1411824deaf07506a5dc9ec0028959b75f0ca28c3b86fc6c9676fe54168cde91',
   'scripts/ub_gates/adapter.py': '8ce91417cf6eccfc2f56407097aba9c9c442a591ecb6ffcc6d37014097c2211b',
   'scripts/ub_gates/classify.py': '25b9c96abb8c7596112d15889bd99f5377c6d9a2e2f47f7a084eb7b2230a0290',
   'scripts/ub_gates/edn.py': '93dd71ae15132fc260cb22ccd918d2dd8702b9bacd4d0f0c3eea51786e2bf7e7',
@@ -12,7 +13,8 @@ export const RUNNER_SUMS = Object.freeze({
   'scripts/ub_gates/lcov.py': 'b8be0cd48679d36c0a5d13bb83e7fcf01537323a9ddd20d13a1f1dd9bcd2863a',
   'scripts/ub_gates/manifest.py': 'ec3d9586f166f16ef226e0e9c5c61e6cc737bb275508e21ca633c6460057e0b7',
   'scripts/ub_gates/preflight.py': '32f0ee1e8291129661db025454ef2b8e14d1094da33763011dbeeff0fbb06c54',
-  'scripts/ub_gates/setup_tools.py': '83bfa692c75e60df156954f9cd324ce76cc056abb29067a04484a489a702bc02',
+  'scripts/ub_gates/setup_tools.py': '2c898c076da316b06a9bc8b82e38b83260d4134b21552ec938abe82e984e297b',
+  'scripts/ub_gates/start_setup.py': '9629ee6c12b679654a45ad138b5f23b5e775044dc8d3d323d0a41fc4b2b0a5df',
   'scripts/ub_gates/toolside.py': '9cc918acbaf7e8611b1f18396075b33fd27da2a63054d9f7933b7e5c3be3b3ac',
   'scripts/ub_gates/verdict.py': 'f3ba405ce3d36991bf5e9e7f6aedce63a84ca439f6e30f48e92e7ba4ddd064a5',
   'scripts/ub_gates/workcopy.py': '58f3025333be39435f74967a8a456b299ccd4ad27363513ec3722e5dff3be69c',
