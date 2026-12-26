@@ -3,8 +3,9 @@
 // edit; whoever edits on purpose can edit this list too. tests/mod/runner-sums.test.mjs fails when a file changed and this did not.
 export const RUNNER_SUMS = Object.freeze({
   'scripts/__init__.py': '1411824deaf07506a5dc9ec0028959b75f0ca28c3b86fc6c9676fe54168cde91',
-  'scripts/ub_gates/adapter.py': '8ce91417cf6eccfc2f56407097aba9c9c442a591ecb6ffcc6d37014097c2211b',
+  'scripts/ub_gates/adapter.py': '9a183df46bf79dd93eec259788adb2614351560d9cdc72b61c67bc1fc60ce8ee',
   'scripts/ub_gates/classify.py': '25b9c96abb8c7596112d15889bd99f5377c6d9a2e2f47f7a084eb7b2230a0290',
+  'scripts/ub_gates/collector.py': 'a717394e041e433d8c43b9c1f1b13a2369c7be4b78164713f0673a3eb5c43035',
   'scripts/ub_gates/edn.py': '93dd71ae15132fc260cb22ccd918d2dd8702b9bacd4d0f0c3eea51786e2bf7e7',
   'scripts/ub_gates/fresh.py': '8b18905c4388b4dcb89996109495b7ca3462a028b4063943508e81120b386551',
   'scripts/ub_gates/gate1.py': 'bcfd64cb596dc5ff0e1083887e2d57faefb9dd138fa657660ff49b5311f85b19',

@@ -1,10 +1,10 @@
 ---
 trdd-id: 1R80GENV
 title: Let a fresh setup pass with an older uv
-column: dev
-status: tasked
+column: complete
+status: archived
 created: 2026-12-25T17:03:55+0100
-updated: 2026-12-26T01:38:26+0100
+updated: 2026-12-26T01:54:24+0100
 current-owner: main-agent@ub-mode-gates
 created-by: main-agent@ub-mode-gates
 task-type: bugfix
@@ -15,6 +15,7 @@ mandated-by: none
 approved: true
 approval-judge: main-agent@ub-mode-gates
 approval-datetime: 2026-12-25T17:03:55+0100
+implementation-commits: [28d7d85, f8f115a]
 ---
 
 # Let a fresh setup pass with an older uv
@@ -29,6 +30,7 @@ A test with both kinds of environment, a real build with each uv version into an
 ## Approval log
 
 - 2026-12-25T17:03:55+0100 — MANDATE issued by main-agent@ub-mode-gates (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-12-26T01:54:24+0100 — COMPLETE by main-agent@ub-mode-gates. released in 0.4.2 and installed.
 
 ## Progress
 
@@ -36,3 +38,11 @@ A test with both kinds of environment, a real build with each uv version into an
 - 2026-12-25T17:58:24+0100 GATE 1 FAILED on 28d7d85: make_env had CRAP 10.0 and the rule is under 10; crapper exits 0 at exactly 10. Its sweep was clean (53 of 53 killed). f8f115a moves the loop into _site_without_stray and adds the missing test of a first setup; the sweep and the release checks run again on f8f115a.
 - 2026-12-25T19:27:35+0100 f8f115a: worst CRAP 8.0, 53 of 53 mutants killed by a failing test, no duplicate, 24 of 24 release checks. FIRST SETUP into an empty folder with uv 0.7.12, by the start file of card SPF7NC18 in a scratch copy: passes with Python 3.13 and with the 3.9.6 of the Apple Command Line Tools; the package cache of uv was not emptied.
 - 2026-12-26T01:38:18+0100 All exit gates but the approval of the release are met: tests with both kinds of environment, real builds with uv 0.7.12, 0.13.9 and 0.14.0 into empty folders, a clean sweep, the release checks, and /ub-setup live with the older uv, as a repair and as a first setup. Results: card SPF7NC18.
+
+## Acceptance checklist
+
+- [x] A test for an environment with the two files and for one that uv has just made.
+- [x] Real builds into empty folders with uv 0.7.12, 0.13.9 and 0.14.0.
+- [x] Sweep of setup_tools.py: 53 of 53 mutants killed. 25 of 25 release checks.
+- [x] /ub-setup live with uv 0.7.12, as a repair and as a first setup.
+- [x] Released in 0.4.2 = 16f9d88.

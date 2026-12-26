@@ -158,8 +158,10 @@ launcher was tried on 2026-12-18 and showed a blank window, so none is shipped.
 
 ## Install the gate tools
 
-Prerequisites: **Python 3** (the tools create their own `.venv` on first run)
-and **git**.
+Prerequisites: **git**, and **Python 3.11 or later** as the `python3` on the PATH
+(the `python3` of macOS can be 3.9). Each tool creates its own `.venv` on its
+first run. If that first run fails, delete that tool's `.venv` folder and run it
+again: a `.venv` that has its Python is not installed again.
 
 As a Claude Code plugin you do not clone anything by hand: the `ub-setup` skill
 builds a pinned copy of the three tools (see
@@ -181,10 +183,9 @@ The first run of each tool creates its `.venv` and installs itself — no manual
 `pip install` step. Run all three **from the project root**; each walks the
 tree and skips `test`, `spec`, `vendor`, `node_modules`, and `target`.
 
-> **No network on the machine that runs the gates?** Clone once on a machine
-> that has network, then copy the three directories over. The `.venv`
-> directories are created on first run, so copy before the first run or
-> re-create them.
+> **No network on the machine that runs the gates?** The first run of each tool
+> creates its `.venv` and installs its Python packages from a package index, so
+> it needs network access. Copying the cloned directories is not enough.
 
 ## The gate rule (exact)
 
@@ -202,9 +203,11 @@ mutator --scan <changed paths>                         # Gate 3: see the sites
 mutator --max-workers 1 <changed paths>               # Gate 3: run them
 ```
 
-**Pass =** crapper's worst score under 10 (exit 0 with `--threshold 10`),
-dryer reports no candidate at 0.8 or above, mutator exits 0 (no survivors,
-no uncovered lines in changed code).
+**Pass =** crapper's worst score under 10 (`--threshold 10` also exits 0 at
+exactly 10, so read the score), dryer reports no candidate at 0.8 or above,
+mutator exits 0 and its output shows 0 in the `Uncovered` column (no survivors,
+no uncovered lines in changed code). Exit 0 of mutator does not show uncovered
+sites: it exits 0 with them.
 
 **Fail =** fix the code or the test, then rerun the failing gate from the
 top. A red gate is never shipped, never "fixed later", never silenced by
@@ -265,13 +268,19 @@ the agent's current docs first.
 | Superbrains | No public coding-agent rules file found — see note below | ❌ unverified |
 | Any other agent | `AGENTS.md` in the project root (the cross-tool standard) | Generic fallback |
 
+The `cp -r` commands below copy the skill from a clone of this repository
+(`git clone https://github.com/Emasoft/ub-mode-gates`). Give `cp` the path of
+`skills/ub-gates` in your clone, and make the target `skills` folder first with
+`mkdir -p`. In a copied skill, the runner and `/ub-setup` parts work only with
+the Claude Code plugin.
+
 ### Antigravity
 
 Google's agent-first IDE. Since v1.20.5 it reads `AGENTS.md` in addition to
 its own `GEMINI.md`.
 
 ```bash
-cp gates.md AGENTS.md        # project root; or append the block to your AGENTS.md
+# append the block below the line in gates.md to AGENTS.md (project root)
 # Alternative: put the block in .agents/rules/ub-gates.md (or .gemini/rules/)
 # Global (every project): ~/.gemini/AGENTS.md
 ```
@@ -435,11 +444,32 @@ check on in each project where you want it:
 Prerequisites: Claude Code 2.1.354 or later (the version the automatic check was
 tried on; an older one turns the plugin off or refuses its hooks); macOS on Apple silicon (the only
 platform the grammar lock was made on, any other is refused before a fetch);
-`git`, `uv` and `python3`; network access for the one-time setup. Nothing is
+`git`, `uv` and `python3` (3.9 or later; with the shims of a version manager on the PATH the
+project chooses the version); network access for the one-time setup. Nothing is
 compiled. The runner and the automatic check cover Python projects with a
-pytest suite; a changed file in any other language makes the run INCOMPLETE,
-never PASS. The bare tools still work on Clojure, Java, Go, TypeScript, Rust
-and Python by hand.
+pytest suite. In a run of the runner, a changed file in any other language makes
+it INCOMPLETE, never PASS. The automatic check starts no run when no `.py` file
+changed or was removed: it lets the stop through with a receipt and names the
+other source in the session log as not gated. The bare tools still work on
+Clojure, Java, Go, TypeScript, Rust and Python by hand.
+
+### Before the first pass
+
+1. The project is a git repository that uses pytest: a `pytest.ini` or `conftest.py` in its
+   root folder, or the word pytest in `pyproject.toml`, `setup.cfg` or `tox.ini`. Its `.venv`
+   (or `venv`) holds `pytest` and `coverage`.
+2. Add `.metrics/`, `target/`, `.coverage`, `__pycache__/` and the virtual environment (`.venv/` or
+   `venv/`) to its `.gitignore`. The gate tools write under `.metrics/` and `target/`, and a changed
+   or untracked file there or in the virtual environment makes a run
+   INCOMPLETE. `.gitignore` does nothing for files that git already tracks: if `.metrics` is
+   tracked, run `git rm -r --cached .metrics` and commit.
+3. Install the plugin, run `/ub-mode-gates:ub-setup` and type `/ub-mode enable`, as above.
+4. `/ub-mode status` should show the tool folder as `(proven)`.
+5. Change a Python file that the tests cover, and end the turn. On a pass the session log says
+   `UB gates PASS: receipt written for this work tree.`
+6. If a block comes from something that git ignores, such as a `.venv` without `coverage`,
+   repair it and type `/ub-mode enable`. A red result is kept for an unchanged work tree,
+   and that command clears it.
 
 ### What each part does, and how to switch it
 
@@ -448,7 +478,7 @@ and Python by hand.
 | The rule and the manual gates | tells the agent to run the three gates after every change and what green means | `ub-gates` | the plugin is enabled | `/plugin disable ub-mode-gates` |
 | The tool setup | fetches the three tools at their pinned commits, a hash-pinned Python environment and the prebuilt grammar into the plugin data folder | `ub-setup` (user-invoked only) | `/ub-mode-gates:ub-setup` | never run it, or delete `${CLAUDE_PLUGIN_DATA}/tools` |
 | The runner | runs the gates in a throwaway copy of the project and prints one JSON verdict | described in `ub-gates` | run on request, or by the automatic check | it runs only when called |
-| The automatic check | when a turn, a subagent or a task ends, runs the runner unless a receipt already covers the exact tree, and blocks that end on a red, missing or stale result (a stop is let through unverified after 3 blocks of the same agent on an unchanged tree); also refuses `git commit` and `git push` with no current receipt, and a push while Python files differ from HEAD | `ub-mode-help` | `/ub-mode enable` (you type it; the model cannot) | `/ub-mode disable` pauses it without removing anything; `/ub-mode status` shows the state |
+| The automatic check | when a turn, a subagent or a task ends, runs the runner unless a receipt already covers the exact tree or no `.py` file changed or was removed, and blocks that end on a red, missing or stale result (a stop is let through unverified after 3 blocks of the same agent on an unchanged tree); also refuses `git commit` and `git push` with no current receipt, and a push while Python files differ from HEAD | `ub-mode-help` | `/ub-mode enable` (you type it; the model cannot) | `/ub-mode disable` pauses it without removing anything; `/ub-mode status` shows the state |
 | The UML viewer | not shipped: no license at the pinned commit, and a viewer-only launcher tried on 2026-12-18 showed a blank window (card `TRDD-S6T5ALD6`) | none | none | none |
 
 The automatic check is **off until you turn it on**, in every project.
@@ -479,6 +509,24 @@ as a pass. With no usable receipt, the check also gates every file changed in
 commits that no remote-tracking branch has; in a repository with no
 remote-tracking branch, commits made while it was off are not checked.
 
+Four more limits of the automatic check:
+
+- The push check looks at the checked-out work tree and `HEAD`, not at the refs the command
+  pushes. `git push origin other-branch` or `git push --all` can send commits that no gate has seen.
+- A branch switch counts as a change. Every file that differs from the last receipt is judged,
+  and a test file that the new branch does not have counts as removed, which blocks the stop.
+  Switch back, or type `/ub-mode accept-removed <path>` if the file may be gone.
+- The commit and push check does not read a `cd` inside the command. It takes the project of the
+  current folder of the session, or of the `-C` folder of the git command. A `-C` folder written
+  with `~` or a shell variable is not expanded, so that command is not checked. A stop is judged by
+  the project of the folder that the stop event names. When that folder is in another project, the
+  changes in the first project are not judged by that stop.
+- When git no longer has the tree and the base commit of the last receipt (after a new shallow clone at
+  the same path, for example), the check cannot list what changed. It blocks, commit and push
+  stay refused, and `/ub-setup` does not help. From a terminal, delete the file `receipt.json` in
+  the state folder that `/ub-mode status` prints. The next stop then judges only what git reports
+  as changed and the commits that no remote-tracking branch has.
+
 ## The runner
 
 `scripts/ub_gates/adapter.py` checks the gate results instead of trusting an
@@ -488,6 +536,9 @@ JSON report and an exit code. Everything the skills and the automatic check say
 about it is stated here.
 
 - Exit codes: 0 pass or not applicable, 1 a gate failed, 2 incomplete.
+- The mutation sweep of the runner is a full one (`--mutate-all`), and gate 1 fails a function at a
+  CRAP score of 10 or more. So the runner can fail what the bare commands pass: a bare `mutator`
+  run is differential, and bare `crapper --threshold 10` exits 0 at exactly 10.
 - Gate 3 (mutator) runs only with `--allow-mutation-sweep`; without that grant,
   code that has mutation sites exits 2. With it, a PASS can rest on kills: the
   mutator cannot tell a failing test from a timeout, so the report lists them as
@@ -623,6 +674,15 @@ about it is stated here.
 - A check before the gates that takes over 60 seconds ends the run as INCOMPLETE with
   a reason that names a `time limit:`. Nothing was judged then; run it again. The
   automatic check does that by itself after a pause.
+- When the pytest settings of the project leave tests out (`-m`, `-k` or `--deselect` in
+  `addopts`), the gates judge by the tests that are left: a failing test that is left out
+  does not stop a pass. These options in `addopts` make the run INCOMPLETE, because pytest
+  runs no test with them: `--collect-only`, `--co`, `--setup-only`, `--setup-plan`,
+  `--fixtures`, `--fixtures-per-test`. An option of a plugin with the same effect is not seen.
+- A module with a doctest is judged like any other source, and its doctest counts as a test of
+  it when pytest runs doctests. It is then a test file instead when it lies in a top folder
+  `test`, `tests`, `spec`, `specs` or `__tests__`, in `src/test` or `src/tests`, or is named
+  `test_*.py` or `*_test.py`.
 - Isolation is for a careless agent, not a hostile one.
 
 Run it by hand from the plugin folder, with the plugin on `PYTHONPATH` and the
@@ -652,10 +712,11 @@ linked worktree it reports incomplete, because `.git` is not a folder there.
   its repo for its terms.
 - **ponytail** — Dietrich Gebert, MIT, v5.3.3,
   <https://github.com/DietrichGebert/ponytail>.
-- **This repo's own content** (README, `gates.md`, `AGENTS.md`,
-  `skills/ub-gates/`) — MIT, © 2026 Sunmughan Swamy. See [LICENSE](LICENSE).
-  Upstream tools keep their own licenses; this repo does not relicense them.
+- **This repository** — MIT, © 2026 Sunmughan Swamy and © 2026 Emasoft. MIT
+  covers the whole repository. See [LICENSE](LICENSE). The three upstream
+  tools, crapper, dryer and mutator, keep their own licenses; this repository
+  does not relicense them.
 
 ## License
 
-MIT for this repo's own content. See [LICENSE](LICENSE).
+MIT for the whole repository. See [LICENSE](LICENSE). The three upstream tools keep their own licenses.

@@ -6,7 +6,7 @@
 // The hooks module keeps session state at module level (caches, red results, block counts, the running gates) and
 // one import serves every test here, so each test works in a project folder of its own (World.root). Tests run in
 // file order: the first one needs the plugin data folder still unknown to the module, and no project ON yet.
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { register } from '../../hooks/ub-mode.mjs'
 import { projectPaths, sealAccepted } from '../../hooks/ub-mode-logic.mjs'
@@ -25,11 +25,65 @@ const boom = (message = 'boom') => () => {
 const tick = () => new Promise((resolve) => setImmediate(resolve))
 let serial = 0
 
+// ---------------------------------------------------------------- what each process call must carry
+
+// Literals on purpose: a value taken from the hooks module would agree with whatever that module says.
+const GIT_LIMIT = 60000
+const INDEX = /^\/data\/ub-mode\/tmp\/[a-z0-9]+-[a-z0-9]+\.index$/
+const GRANTS = ['--allow-project-python', '--allow-collection', '--allow-baseline', '--allow-crapper-coverage', '--allow-mutation-sweep']
+const KEY_CALL = ['python3', '-I', '-c', 'import secrets; print(secrets.token_hex(32))']
+const FROM_PLUGIN = { cwd: '/plugin', env: { PYTHONPATH: '/plugin' } }
+const worlds = []
+
+/** Both sides carry the command line, so that a failure says which call was wrong. */
+const same = (argv, actual, wanted) => assert.deepStrictEqual([argv.join(' '), actual], [argv.join(' '), wanted])
+
+/** A git call: the folder of -C, the time limit, and for the two calls that write an index, the temporary one. */
+function checkGit(w, argv, init) {
+  const [, flag, folder, ...rest] = argv
+  const command = rest.join(' ')
+  same(argv, flag, '-C')
+  if (command === 'rev-parse --show-toplevel') same(argv, folder === w.root || w.tops.has(folder), true)
+  else same(argv, folder, w.root)
+  if (command !== 'add -A' && command !== 'write-tree') return same(argv, init, { timeoutMs: GIT_LIMIT })
+  const index = String(init?.env?.GIT_INDEX_FILE)
+  assert.match(index, INDEX, argv.join(' '))
+  same(argv, init, { timeoutMs: GIT_LIMIT, env: { GIT_INDEX_FILE: index } })
+  // Each snapshot has an index of its own, and writes the tree of the one it added to.
+  same(argv, w.indexes.get(index), command === 'add -A' ? undefined : true)
+  w.indexes.set(index, command === 'add -A')
+}
+
+/** A python3 or gate runner call: its command line, folder, environment and time limit. */
+function checkPython(w, argv, init) {
+  if (argv.includes('scripts.ub_gates.adapter')) {
+    same(argv, init, { ...FROM_PLUGIN, timeoutMs: 600000 })
+    same(argv, argv.slice(1, 6), ['-B', '-m', 'scripts.ub_gates.adapter', '--root', w.root])
+    return same(argv, argv.slice(-7), ['--seconds', '540', ...GRANTS])
+  }
+  if (argv.includes('scripts.ub_gates.setup_tools')) {
+    same(argv, init, { ...FROM_PLUGIN, timeoutMs: 120000 })
+    return same(argv, [...argv.slice(0, 5), ...argv.slice(6)], ['python3', '-B', '-m', 'scripts.ub_gates.setup_tools', '--root', '--check'])
+  }
+  same(argv, init, { timeoutMs: 20000 })
+  // The other call hashes the released files: -I keeps python3 off the files it judges.
+  if (argv[3].includes('hashlib')) return same(argv, [...argv.slice(0, 3), argv[4]], ['python3', '-I', '-c', '/plugin'])
+  return same(argv, argv, KEY_CALL)
+}
+
+/** Run outside the hooks, which catch what a process call throws and would go on as if git had failed. */
+function checkCalls(w) {
+  for (const [argv, init] of w.calls.splice(0)) (argv[0] === 'git' ? checkGit : checkPython)(w, argv, init)
+}
+
+// A run that goes on after its stop was answered makes calls that no later fire() sees.
+after(() => worlds.forEach(checkCalls))
+
 // ---------------------------------------------------------------- the fake `on`
 
 const hooks = new Map()
 register((event, ...rest) => {
-  const entry = { main: rest[rest.length - 1], catch: null }
+  const entry = { main: rest[rest.length - 1], matcher: rest.length > 1 ? rest[0] : null, catch: null }
   hooks.set(event, entry)
   return {
     catch: (handler) => {
@@ -51,6 +105,7 @@ async function fire(w, event, e, downstream = () => DOWNSTREAM[event] || {}) {
   }
   next.called = false
   const result = await answer(w, hooks.get(event), e, next)
+  checkCalls(w)
   // A hook answers with a text in the field of its event, or lets the event go by returning what next() gave. Anything
   // else, such as { block: undefined } or no result, would read as let through in the tests below.
   const said = result ? result[ANSWER[event] || 'block'] : ''
@@ -107,6 +162,12 @@ class World {
     this.hookEnv = { CLAUDE_PLUGIN_DATA: DATA }
     this.broken = new Map() // $ call name -> { err, when(arg) }
     this.frozen = () => false // path -> true when writes there are dropped
+    this.calls = [] // [argv, init] of each process call that fire() has not checked yet
+    this.tops = new Map() // folder given to git -C -> its top level, for folders other than the root
+    this.indexes = new Map() // temporary index -> true between its add -A and its write-tree
+    this.copies = [] // [from, to] of each file copy
+    this.dropped = [] // each path given to fs.remove
+    worlds.push(this)
     this.$ = this.dollar()
   }
 
@@ -132,10 +193,10 @@ class World {
     return [...this.files.keys()].filter((p) => p.endsWith('/receipt.json'))
   }
 
-  gitAnswer(rest) {
+  gitAnswer(rest, folder) {
     const answers = [
       ...Object.entries(this.git),
-      ['rev-parse --show-toplevel', () => out(this.root + '\n')],
+      ['rev-parse --show-toplevel', () => out((this.tops.get(folder) ?? this.root) + '\n')],
       ['rev-parse --verify -q HEAD', () => (this.head ? out(this.head + '\n') : out('', 1))],
       ['rev-parse --path-format=absolute', () => out(this.root + '/.git/index\n')],
       ['add -A', () => out()],
@@ -152,8 +213,8 @@ class World {
     return hit ? hit[1](rest) : out('', 1)
   }
 
-  async run(argv) {
-    if (argv[0] === 'git') return this.gitAnswer(argv.slice(3).join(' '))
+  async run(argv, init) {
+    if (argv[0] === 'git') return this.gitAnswer(argv.slice(3).join(' '), argv[2])
     const all = argv.join(' ')
     if (all.includes('secrets.token_hex')) return this.keyRun()
     if (all.includes('hashlib')) return this.sumsRun()
@@ -204,9 +265,17 @@ class World {
       w.trip(name, args[0])
       return fn(...args)
     }
+    const runProcess = call('process.run', (argv, init) => w.run(argv, init))
     return {
       plugin: { root: '/plugin' },
-      process: { hookEnv: call('hookEnv', () => w.hookEnv), run: call('process.run', (argv) => w.run(argv)) },
+      // Recorded ahead of trip(), so a call that a test makes fail is checked like any other.
+      process: {
+        hookEnv: call('hookEnv', () => w.hookEnv),
+        run: (argv, init) => {
+          w.calls.push([argv, init])
+          return runProcess(argv, init)
+        },
+      },
       env: {
         get: (name) => {
           w.trip('env.sync', name) // a synchronous throw, which no .catch() on the call can absorb
@@ -224,9 +293,14 @@ class World {
         read: call('fs.read', (p) => w.read(p)),
         exists: call('fs.exists', (p) => w.files.has(p)),
         write: call('fs.write', (p, text, opts) => w.write(p, text, opts)),
-        remove: call('fs.remove', (p, opts) => w.remove(p, opts)),
+        remove: call('fs.remove', (p, opts) => {
+          w.dropped.push(p)
+          return w.remove(p, opts)
+        }),
         stat: call('fs.stat', (p) => w.stat(p)),
-        copy: call('fs.copy', () => undefined),
+        copy: call('fs.copy', (from, to) => {
+          w.copies.push([from, to])
+        }),
       },
     }
   }
@@ -422,6 +496,18 @@ test('git commit and push: refused without a current receipt, allowed with one, 
     w.git['merge-base'] = answer
     assert.match(await denyOf(bash(w, 'git push origin main')), /git push refused/)
   }
+})
+
+test('git -C is judged by the project of the folder it names, not by the session folder', async () => {
+  const w = await enabled()
+  const off = `${w.root}-off`
+  const relative = `../${w.root.slice('/work/'.length)}`
+  w.tops.set(off, off)
+  w.tops.set(`${off}/${relative}`, w.root)
+  w.cwd = off
+  assert.deepEqual(await bash(w, 'git commit -m x'), { result: 'ran' })
+  assert.match(await denyOf(bash(w, `git -C ${w.root} commit -m x`)), /git commit refused/)
+  assert.match(await denyOf(bash(w, `git -C ${relative} push`)), /git push refused/)
 })
 
 test('the model cannot touch the state folder or call the toggle, even when the mode is off', async () => {
@@ -1513,20 +1599,25 @@ test('a seal key from a key run that did not exit 0 is not used', async () => {
   assert.deepEqual([w.stateFiles().length, w.files.has(w.paths.key)], [0, false])
 })
 
-test('the snapshot seeds its temporary index from the real one only when git names it', async () => {
+test('the snapshot seeds its temporary index from the real one only when git names it, and leaves none behind', async () => {
   for (const named of [true, false]) {
     const w = await enabled((x) => {
       x.status = ''
     })
     if (!named) w.git['rev-parse --path-format=absolute'] = () => out('', 1)
-    const copies = []
-    w.breakOp('fs.copy', (src) => {
-      copies.push(src)
-      return false
-    })
+    for (const seen of [w.copies, w.dropped]) seen.length = 0
+    w.indexes.clear()
     await stop(w)
-    assert.deepEqual(copies, named ? [`${w.root}/.git/index`] : [], String(named))
+    const used = [...w.indexes.keys()]
+    assert.ok(used.length > 0, String(named))
+    assert.deepEqual(w.copies, named ? used.map((index) => [`${w.root}/.git/index`, index]) : [], String(named))
+    assert.deepEqual(w.dropped.filter((path) => INDEX.test(path)), used, String(named))
   }
+})
+
+test('only the /ub-mode command is taken; every other hook sees each of its events', () => {
+  const narrowed = [...hooks].filter(([, entry]) => entry.matcher !== null).map(([event, entry]) => [event, entry.matcher])
+  assert.deepEqual(narrowed, [['command.run', { command: 'ub-mode' }]])
 })
 
 test('unpushed commits are diffed from the boundary commit itself', async () => {

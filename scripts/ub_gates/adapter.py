@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 
 from scripts.ub_gates import (
     classify,
+    collector,
     fresh,
     gate1,
     gate2,
@@ -39,8 +40,6 @@ PYTEST_PLUGINS = (
 # The exit code of a pytest run that collected no tests.
 NO_TESTS_EXIT = 5
 GRANTS = ("project_python", "collection", "baseline", "crapper_coverage", "mutation_sweep")
-_COLLECTED = re.compile(r"^\s*(\d+)\s+tests? collected\b.*$")
-_NO_TESTS = re.compile(r"^\s*no tests collected\b.*$")
 # Second value of _g1 when crapper ran clean but the tests collected no
 # coverage: gate 3 then judges from the scan alone, since every site is uncovered.
 NO_COVERAGE_DATA = "no coverage data"
@@ -499,40 +498,30 @@ def _released(report, folder):
     return {**report, "scratch_left": left} if left else report
 
 
+def _listing(output):
+    """What collector.py listed; the output must hold exactly one such line."""
+    found = [line.removeprefix(collector.MARKER) for line in output.splitlines() if line.startswith(collector.MARKER)]
+    if len(found) != 1:
+        raise ValueError(f"pytest gave {len(found)} lists of collected files: {output}")
+    return _json_output(found[0])
+
+
 def _collect_shape(output, folder):
-    node_ids = _parse_collection(output)
+    """The test files of the copy: with a test function, or with another item and a name that marks a test.
+
+    A module of the project with nothing but doctests is not one of them, so all three gates judge it.
+    """
+    listing = _listing(output)
+    if listing["idle"]:
+        raise ValueError(f"the pytest settings of the project run no test: {listing['idle']}")
     base = Path(folder).resolve()
-    return {_node_file(base, node) for node in node_ids}
-
-
-def _collection_line(line):
-    """("summary", count) or ("node", id) for one non-blank pytest line; anything else raises."""
-    match = _COLLECTED.fullmatch(line)
-    if match:
-        return "summary", int(match[1])
-    if _NO_TESTS.fullmatch(line):
-        return "summary", 0
-    if "::" in line:
-        return "node", line.strip()
-    raise ValueError(f"unknown pytest collection output: {line!r}")
-
-
-def _parse_collection(output):
-    """The unique node IDs of a collect-only run, checked against its one summary line."""
-    node_ids, summaries = set(), []
-    for line in filter(str.strip, output.splitlines()):
-        kind, value = _collection_line(line)
-        if kind == "summary":
-            summaries.append(value)
-        else:
-            node_ids.add(value)
-    if len(summaries) != 1 or summaries[0] != len(node_ids):
-        raise ValueError(f"collection summary does not match {len(node_ids)} unique node IDs")
-    return node_ids
+    tests = {_node_file(base, path) for path in listing["functions"]}
+    others = {_node_file(base, path) for path in listing["others"]}
+    return tests | set(filter(classify.refused, others))
 
 
 def _node_file(base, node):
-    """The work-copy relative path of the file a node ID names; it must exist inside the copy."""
+    """The work-copy relative path of a collected file (or of the file a node ID names); it must exist inside the copy."""
     path = Path(node.partition("::")[0].strip())
     path = path if path.is_absolute() else base / path
     resolved = path.resolve(strict=True)
@@ -577,7 +566,8 @@ def _failed_report(pre, changed, reason, limits, removed=()):
 
 
 def _collect(folder, changed, interpreter, env, limits, seal):
-    command = [interpreter, "-B", "-m", "pytest", "--collect-only", "-q"]
+    # Run by its path, so collector.py can report the items: what pytest prints depends on the project.
+    command = [interpreter, "-B", collector.__file__, "--collect-only", "-q"]
     result, issue, _modified = _sealed_run(seal, command, folder, env, limits["seconds"], changed, runs_tests=True,
                                            step="test collection")
     if issue:
@@ -1059,6 +1049,14 @@ def _no_tests_left(gone):
     return verdict.INCOMPLETE, "the project has no tests to check the removal"
 
 
+def _unproven(folder, interpreter, grants, launch):
+    """Why a green baseline proves nothing here, or None: the collection refuses settings under which no test runs."""
+    if grants.get("collection") is not True:
+        return "policy: collection grant is not exactly true"
+    tools_root, limits, seal = launch
+    return _collect(folder, [], interpreter, _test_environment(tools_root, folder), limits, seal)[1]
+
+
 def _removal_gates(folder, interpreter, grants, launch, gone):
     """No file is left to judge, so the project tests that remain decide."""
     if grants.get("baseline") is not True:
@@ -1067,6 +1065,10 @@ def _removal_gates(folder, interpreter, grants, launch, gone):
     status, reason, code = _baseline_run(folder, interpreter, _test_environment(tools_root, folder), limits, [], seal)
     if code == NO_TESTS_EXIT:
         status, reason = _no_tests_left(gone)
+    elif status == verdict.PASS:
+        issue = _unproven(folder, interpreter, grants, launch)
+        if issue:
+            status, reason = verdict.INCOMPLETE, issue
     if status == verdict.PASS:
         status, reason = verdict.NOT_APPLICABLE, reason or "the project tests pass without the removed files"
     unjudged = _gate(verdict.NOT_APPLICABLE, "only Python files were removed, no file is left to judge")
@@ -1198,6 +1200,14 @@ def _arguments(argv):
     return parser.parse_args(argv)
 
 
+def _unlisted(root):
+    """Why git could not list the changed files, as far as the folder itself shows it."""
+    reason = "git could not list the changed files"
+    if (Path(root) / ".git").is_dir():
+        return reason
+    return f"{reason}: the root has no .git folder (a linked worktree, a submodule or a subfolder is not supported)"
+
+
 def main(argv):
     """Emit the machine-readable report and its policy exit code."""
     args = _arguments(argv)
@@ -1205,7 +1215,7 @@ def main(argv):
     limits.update({name: getattr(args, f"allow_{name}") for name in GRANTS})
     changed, removed = list(args.changed), list(args.removed)
     if args.changed_from_git:
-        reason = "git could not list the changed files"
+        reason = _unlisted(args.root)
         try:
             found = preflight.git_changes(Path(args.root))
         except preflight.TimeLimit as error:

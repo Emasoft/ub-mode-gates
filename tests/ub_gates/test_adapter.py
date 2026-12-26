@@ -11,7 +11,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from scripts.ub_gates import adapter, manifest, verdict, workcopy
+from scripts.ub_gates import adapter, collector, manifest, verdict, workcopy
+
+
+def _listed(functions, others=(), idle=()):
+    """The output of a collection, as collector.py ends it."""
+    listing = {"functions": list(functions), "others": list(others), "idle": list(idle)}
+    return f"some pytest text\n\n{collector.MARKER}{json.dumps(listing)}\n"
 
 
 def test_normalize_rejects_option_and_escape(tmp_path):
@@ -71,22 +77,25 @@ def test_copy_loss_blocks_helper_before_launch(tmp_path, monkeypatch):
     assert launches == []
 
 
-def test_collection_duplicate_ids_must_not_inflate_reported_count(tmp_path):
+def test_collection_names_test_files_by_their_test_functions(tmp_path):
+    """A module with nothing but doctests or linter items is judged; a file with a test name stays a test."""
+    for name in ("mod.py", "check_a.py", "test_doc.py", "tests/helper.py"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text("x = 1\n")
+    output = _listed(["check_a.py"], others=["mod.py", str(tmp_path / "test_doc.py"), "tests/helper.py"])
+    assert adapter._collect_shape(output, tmp_path) == {"check_a.py", "test_doc.py", "tests/helper.py"}
+
+
+@pytest.mark.parametrize("output, count", [("3 tests collected\n", 0), (_listed([]) + _listed([]), 2)])
+def test_collection_needs_exactly_one_list(tmp_path, output, count):
+    with pytest.raises(ValueError, match=f"pytest gave {count} lists of collected files"):
+        adapter._collect_shape(output, tmp_path)
+
+
+def test_collection_refuses_settings_under_which_no_test_runs(tmp_path):
     (tmp_path / "test_x.py").write_text("def test_x(): pass\n")
-    text = "test_x.py::test_x\ntest_x.py::test_x\n2 tests collected\n"
-    with pytest.raises(ValueError, match="unique node IDs"):
-        adapter._collect_shape(text, tmp_path)
-
-
-def test_collection_requires_exact_count_summary(tmp_path):
-    (tmp_path / "test_x.py").write_text("def test_x(): pass\n")
-    with pytest.raises(ValueError, match="does not match"):
-        adapter._collect_shape("test_x.py::test_x\n2 tests collected\n", tmp_path)
-
-
-def test_collection_rejects_unknown_output(tmp_path):
-    with pytest.raises(ValueError, match="unknown pytest collection output"):
-        adapter._collect_shape("warning: cannot collect\n0 tests collected\n", tmp_path)
+    with pytest.raises(ValueError, match="run no test: .*setuponly"):
+        adapter._collect_shape(_listed(["test_x.py"], idle=["setuponly"]), tmp_path)
 
 
 def test_grant_denial_is_separate_and_strict():
@@ -1221,7 +1230,7 @@ def test_g3_qualifies_kills_before_proving_a_verdict(tmp_path, monkeypatch, case
 # ---- end-to-end group E1-E9: adapter.main driven from argv to JSON and exit code ----
 
 _E2E_OK = (0, "", False)
-_E2E_COLLECT = (0, "tests/test_x.py::test_f\n1 test collected\n", False)
+_E2E_COLLECT = (0, _listed(["tests/test_x.py"]), False)
 _E2E_LCOV = b"SF:x.py\nDA:1,1\nDA:2,1\nend_of_record\n"
 _E2E_WALK = ["x.py", "tests/test_x.py"]
 _E2E_ORDER = ["collect", "baseline", "crapper", "functions", "walk", "duplicates"]
@@ -1290,7 +1299,7 @@ def _e2e_gate3(status, killed, survived):
 def _e2e_shapes(tools, folder):
     base = [str(tools / "envs/ub/bin/python"), "-B", "-I"]
     helper = [*base, str(Path(adapter.__file__).with_name("toolside.py"))]
-    return {"collect": ["python", "-B", "-m", "pytest", "--collect-only", "-q"],
+    return {"collect": ["python", "-B", collector.__file__, "--collect-only", "-q"],
             "baseline": ["python", "-B", "-m", "pytest"],
             "crapper": [*base, "-m", "crapper", "--threshold", "10", "x.py"],
             "functions": [*helper, "functions", str(folder), "x.py"],
@@ -1426,6 +1435,19 @@ def test_main_changed_from_git_unreadable_is_incomplete(tmp_path, monkeypatch, c
     assert "git could not list the changed files" in json.dumps(report)
 
 
+@pytest.mark.parametrize("git_folder, tail", [
+    (True, ""),
+    (False, ": the root has no .git folder (a linked worktree, a submodule or a subfolder is not supported)"),
+])
+def test_main_changed_from_git_says_when_the_root_has_no_git_folder(tmp_path, monkeypatch, capsys, git_folder, tail):
+    if git_folder:
+        (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(adapter.preflight, "git_changes", lambda _folder: None)
+    adapter.main(["--root", str(tmp_path), "--tools-root", str(tmp_path / "tools"), "--changed-from-git"])
+    report = json.loads(capsys.readouterr().out)
+    assert report["preflight"]["reasons"] == ["git could not list the changed files" + tail]
+
+
 def test_main_changed_from_git_out_of_time_says_so(tmp_path, monkeypatch, capsys):
     """The mod tries a time limit again after a pause; it knows one by this single preflight reason."""
 
@@ -1467,8 +1489,7 @@ def _removal_pytest(command, folder, _env, _seconds):
     """What pytest answers in the project of _removal_repo: exit 5 with no tests, 2 without calc.py, 1 with test_bad.py."""
     tests = sorted(path.name for path in Path(folder).glob("test_*.py"))
     if "--collect-only" in command:
-        ids = "".join(f"{name}::test_x\n" for name in tests)
-        return 0, f"{ids}\n{len(tests)} test{'s' if len(tests) != 1 else ''} collected in 0.01s\n", False
+        return 0, _listed(tests), False
     if not tests:
         return 5, "no tests ran", False
     if not (Path(folder) / "calc.py").exists():
@@ -1507,7 +1528,7 @@ def _drop(root, *names, commit=False):
 
 def _removal_run(root, capsys, *argv):
     code = adapter.main(["--root", str(root), "--tools-root", str(root), "--changed-from-git",
-                         "--allow-project-python", "--allow-baseline", *argv])
+                         "--allow-project-python", "--allow-baseline", "--allow-collection", *argv])
     return code, json.loads(capsys.readouterr().out)
 
 
@@ -1598,6 +1619,28 @@ def test_removals_need_the_baseline_grant(tmp_path, monkeypatch, capsys):
     code = adapter.main(["--root", str(root), "--tools-root", str(root), "--changed-from-git", "--allow-project-python"])
     assert code == 2
     assert "baseline grant is not exactly true" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flags, reason", [
+    (("--allow-collection",), "the pytest settings of the project run no test: ['--co']"),
+    ((), "policy: collection grant is not exactly true"),
+])
+def test_a_green_baseline_after_a_removal_needs_a_collection_that_runs_tests(tmp_path, monkeypatch, capsys, flags, reason):
+    """With --collect-only in addopts pytest exits 0 and runs nothing, so a failing test would pass."""
+
+    def idle(command, folder, env, seconds):
+        if "--collect-only" in command:
+            return 0, _listed([], idle=["--co"]), False
+        return _removal_pytest(command, folder, env, seconds)
+
+    root = _removal_repo(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter.workcopy, "run", idle)
+    _drop(root, "test_bad.py", commit=True)
+    _drop(root, "old.py")
+    adapter.main(["--root", str(root), "--tools-root", str(root), "--changed-from-git",
+                  "--allow-project-python", "--allow-baseline", *flags])
+    report = json.loads(capsys.readouterr().out)
+    assert (report["verdict"], report["gates"]["g3"]["reasons"]) == (verdict.INCOMPLETE, [reason])
 
 
 @pytest.mark.parametrize("normalized, gone, expected", [
@@ -1853,19 +1896,6 @@ def test_normalize_refuses_an_absolute_path_outside_the_root_and_keeps_inside_on
     with pytest.raises(ValueError, match="lies outside the root"):
         adapter._normalize(root, [str(outside)])
     assert adapter._normalize(root, [str(root / "a.py"), "a.py", "new.py"]) == ["a.py", "new.py"]
-
-
-@pytest.mark.parametrize("line, expected", [
-    ("tests/test_x.py::test_f", ("node", "tests/test_x.py::test_f")),
-    ("  tests/test_x.py::test_f  ", ("node", "tests/test_x.py::test_f")),
-    ("3 tests collected in 0.1s", ("summary", 3)),
-    ("1 test collected", ("summary", 1)),
-    ("no tests collected in 0.0s", ("summary", 0)),
-])
-def test_collection_line_tells_a_summary_from_a_node(line, expected):
-    assert adapter._collection_line(line) == expected
-    with pytest.raises(ValueError, match="unknown pytest collection output"):
-        adapter._collection_line("warnings summary")
 
 
 def test_node_file_gives_a_relative_path_and_refuses_a_file_outside_or_a_directory(tmp_path):

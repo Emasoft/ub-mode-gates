@@ -15,14 +15,15 @@ https://github.com/unclebob/crapper,
 https://github.com/unclebob/dryer, and
 https://github.com/unclebob/mutator (clone the three side by side; mutator
 needs crapper checked out next to it at `../crapper`; each creates its own
-`.venv` on first run; Python 3 required). They work on Clojure, Java, Go,
-TypeScript, Rust, and Python.
+`.venv` on first run; the `python3` on the PATH has to be 3.11 or later, and
+after a failed first run delete that tool's `.venv` and run it again). They
+work on Clojure, Java, Go, TypeScript, Rust, and Python.
 
 ```bash
-crapper --threshold 10 <changed paths>   # Gate 1: every function under CRAP 10
+crapper --threshold 10 <changed paths>   # Gate 1: under CRAP 10 (exit 0 also at exactly 10)
 dryer --threshold 0.8 <changed paths>    # Gate 2: no duplication at 0.8 or above
 mutator --scan <changed paths>           # Gate 3: list the mutation sites
-mutator --max-workers 1 <changed paths>  # Gate 3: run them (exit 0 = all killed)
+mutator --max-workers 1 <changed paths>  # Gate 3: run them (exit 0 = no run mutant survived)
 ```
 
 ### What each gate means
@@ -42,11 +43,13 @@ mutator --max-workers 1 <changed paths>  # Gate 3: run them (exit 0 = all killed
 - **Gate 3, mutator (mutation testing).** A mutant is a small change to the
   code (`+` → `-`, `<` → `<=`, `true` → `false`, `&&` → `||`, and similar).
   Killed = tests fail or time out. Survived = tests still pass. Uncovered =
-  no test reaches that line. Pass = mutator exits 0: no survivors, no
-  uncovered lines in changed code. A survivor means a test is missing or too
-  weak — strengthen it until it kills the mutant. Dead code (a function
-  nothing calls) is deleted, not tested. Exit 2 means the baseline tests
-  fail — fix the tests first.
+  no test reaches that line. Pass = mutator exits 0 and the `Uncovered`
+  column of its table shows 0: no survivors, no uncovered lines in changed
+  code. Exit 0 alone does not show this, because mutator exits 0 with
+  uncovered sites. A survivor means a test is missing or too weak —
+  strengthen it until it kills the mutant. Dead code (a function nothing
+  calls) is deleted, not tested. Exit 2 means the baseline tests fail — fix
+  the tests first.
 
 ### The rule
 
@@ -54,7 +57,7 @@ mutator --max-workers 1 <changed paths>  # Gate 3: run them (exit 0 = all killed
   changed paths (or `--changed`; every mutation run takes `--max-workers 1`, `--scan` does not); run the full tree before a release or
   a merge.
 - **Pass =** crapper worst score under 10, dryer no candidate ≥ 0.8,
-  mutator exit 0.
+  mutator exit 0 with 0 uncovered.
 - **Fail =** fix the code or the test, then rerun the failing gate from the
   top. A red gate is never shipped, never "fixed later", never silenced by
   excluding a file. If a gate cannot run (tool missing, baseline tests fail),

@@ -19,13 +19,14 @@ Go, TypeScript, Rust, and Python. The plugin keeps its own pinned copy of the
 three tools in `${CLAUDE_PLUGIN_DATA}/tools`; the owner builds and checks it
 with `/ub-setup`. If you run the bare commands instead, install the tools first:
 clone the three repos side by side (mutator needs crapper at `../crapper`),
-each creates its own `.venv` on first run, Python 3 required.
+each creates its own `.venv` on first run. The `python3` on the PATH has to be
+3.11 or later; after a failed first run delete that tool's `.venv` and run it again.
 
 ```bash
-crapper --threshold 10 <changed paths>   # Gate 1: every function under CRAP 10
+crapper --threshold 10 <changed paths>   # Gate 1: under CRAP 10 (exit 0 also at exactly 10)
 dryer --threshold 0.8 <changed paths>    # Gate 2: no duplication at 0.8 or above
 mutator --scan <changed paths>           # Gate 3: list the mutation sites
-mutator --max-workers 1 <changed paths>  # Gate 3: run them (exit 0 = all killed)
+mutator --max-workers 1 <changed paths>  # Gate 3: run them (exit 0 = no run mutant survived)
 ```
 
 ## Proving a run (Python projects)
@@ -33,15 +34,18 @@ mutator --max-workers 1 <changed paths>  # Gate 3: run them (exit 0 = all killed
 The plugin ships a runner that runs the same three gates in a throwaway copy
 of the project and prints one JSON verdict. Exit 0 = PASS or NOT_APPLICABLE,
 1 = a gate failed, 2 = incomplete (a gate or a prerequisite could not run).
-Run it from the plugin folder, never from the project or a folder others can write to:
+Start it as written in the project: it takes the repository from there and changes into the plugin
+folder by itself, so that no code of the project stands in for the runner:
 
 ```bash
-(cd "${CLAUDE_PLUGIN_ROOT}" && PYTHONPATH="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_DATA}/tools/envs/ub/bin/python" -B -m scripts.ub_gates.adapter \
-  --root "${CLAUDE_PROJECT_DIR}" --tools-root "${CLAUDE_PLUGIN_DATA}/tools" \
+ROOT="$(git rev-parse --show-toplevel)" && (cd "${CLAUDE_PLUGIN_ROOT}" && PYTHONPATH="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_DATA}/tools/envs/ub/bin/python" -B -m scripts.ub_gates.adapter \
+  --root "$ROOT" --tools-root "${CLAUDE_PLUGIN_DATA}/tools" \
   --changed-from-git --allow-project-python --allow-collection --allow-baseline \
   --allow-crapper-coverage --allow-mutation-sweep)
 ```
 
+- Claude Code cannot check a command in parentheses before it runs, so the owner may have to
+  approve this one. In a session that has to ask and where nobody can answer, it is refused.
 - It needs the pinned tool folder: ask the owner to build or check it with `/ub-setup`.
   Start it with that folder's own Python as above: it needs 3.11 or later, and the
   `python3` of a Mac can be 3.9.
@@ -64,18 +68,42 @@ Run it from the plugin folder, never from the project or a folder others can wri
   allows (540 in the automatic check, 600 at most). That gate gave no verdict on the
   code either. Never shorten, skip or remove a test for it: run it again when the
   machine is less busy, and tell the owner when it stays.
+- A `timed out` reason that names `ps` or `git` (`process snapshot failed`, `project
+  inventory failed`) is a limit of 60 seconds that the runner has for those programs,
+  not `--seconds`: run it again.
 - A removed test file makes the run INCOMPLETE. Never remove or rename a test to
   get a green run: put it back, or ask the owner. Pass `--accept-removed <path>`
   only when they said that file may go. When only Python files were removed, the
   tests that are left decide.
+- The command judges the repository of the folder it is started in, so start it in the
+  tree you changed. In a linked worktree the run is INCOMPLETE.
+- Only uncommitted changes are judged, as git reports them. After a commit, name the
+  files with `--changed <path>` (a removal with `--removed <path>`). With nothing to
+  judge at all, the run is INCOMPLETE (`changed path list is empty`). A change of documents
+  alone (`.md`, `.rst`, `.txt`, in no build folder such as `dist` or `out`) is
+  NOT_APPLICABLE when the project tests pass.
+- The run includes the mutation sweep and can take many minutes. The runner limits
+  each step (`--seconds`), not the whole run: run it in the background.
+- A PASS of a run by hand writes no receipt. Only the automatic check writes one.
 
 ## Automatic check
 
 The `/ub-mode` command switches the automatic check on and off per project
-(the `ub-mode-help` skill explains it; only the person types it). While it is
-on, the plugin runs this check when a turn, a subagent or a task ends, and a
-red, missing or stale result blocks that end. It is off until the owner turns
-it on, and turning it off pauses it without removing anything.
+(the `ub-mode-help` skill explains it to the person; you cannot load it, and
+only the person types the command). While it is on, the plugin runs this check
+when a turn, a subagent or a task ends, and a red, missing or stale result
+blocks that end. It is off until the owner turns it on, and turning it off
+pauses it without removing anything.
+
+While it is on:
+
+- `git commit` is refused until a receipt covers the work tree. A pass does not
+  wake you: it only writes a line in the session log. Before you end your turn,
+  say that the commit is still to be made.
+- A block can tell you to fix the code although no code change clears it: a
+  changed file of another language beside Python, a Python project in a
+  subfolder, or a new or changed binary file that git does not ignore. Do not delete or move a
+  file to get past such a block: tell the owner.
 
 ## The gates
 
@@ -89,9 +117,11 @@ it on, and turning it off pauses it without removing anything.
   shape into one place. A candidate judged a false positive gets one line of
   reasoning in the reply, never silent ignoring.
 - **Gate 3, mutator.** Killed = tests fail or time out. Survived = tests
-  still pass. Uncovered = no test reaches that line. Pass = mutator exits 0:
-  no survivors, no uncovered lines in changed code. A survivor means a test
-  is missing or too weak — strengthen it until it kills the mutant. Dead code
+  still pass. Uncovered = no test reaches that line. Pass = mutator exits 0 and
+  the `Uncovered` column of its table shows 0: no survivors, no uncovered
+  lines in changed code. Exit 0 alone does not show this, because mutator exits
+  0 with uncovered sites. A survivor means a test is missing or too weak —
+  strengthen it until it kills the mutant. Dead code
   is deleted, not tested. Exit 2 means the baseline tests fail — fix the
   tests first.
 

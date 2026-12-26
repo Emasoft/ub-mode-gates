@@ -2,7 +2,7 @@
 //   claude plugin test
 // Nothing real runs: git, python3 and the file system are answered by the fake below, so no process,
 // file or socket is opened, and every held promise is released before its test returns.
-import { expect, test } from 'claude-code/testing'
+import { expect, test as kitTest } from 'claude-code/testing'
 import { RUNNER_SUMS } from '../../hooks/runner-sums.mjs'
 
 const ROOT = '/work/project'
@@ -23,6 +23,51 @@ const FAIL = JSON.stringify({
   gates: gates({ status: 'FAIL', reasons: ['calc.py: classify: CRAP 10 or more'], details: {} }),
 })
 const sleep = (ms: number) => new Promise((resolve) => (globalThis as any).setTimeout(resolve, ms))
+
+// Each process call of the running test, checked when it ends: a throw inside a fake would only look like a failed
+// command to the hooks module, which goes on. Literals on purpose, not values taken from the module under test, but for
+// the plugin folder: here all calls only have to name the same one, and hooks.test.mjs checks which one it is.
+const calls: [readonly string[], any][] = []
+const INDEX = /^\/data\/ub-mode\/tmp\/[a-z0-9]+-[a-z0-9]+\.index$/
+const GRANTS = ['--allow-project-python', '--allow-collection', '--allow-baseline', '--allow-crapper-coverage', '--allow-mutation-sweep']
+
+function checkCalls() {
+  // The hash call names the plugin folder, which the other calls must run from. Its value is the kit's own.
+  const plugin = calls.find(([argv]) => argv[3]?.includes('hashlib'))?.[0][4]
+  const fromPlugin = { cwd: plugin, env: { PYTHONPATH: plugin } }
+  const open = new Map<string, boolean>() // temporary index -> true between its add -A and its write-tree
+  for (const [argv, init] of calls) {
+    const line = argv.join(' ')
+    const same = (actual: unknown, wanted: unknown) => expect(actual, line).toEqual(wanted)
+    if (argv[0] === 'git') {
+      same(argv.slice(1, 3), ['-C', '/work/project'])
+      const command = argv.slice(3).join(' ')
+      if (command !== 'add -A' && command !== 'write-tree') {
+        same(init, { timeoutMs: 60000 })
+        continue
+      }
+      const index = String(init?.env?.GIT_INDEX_FILE)
+      expect(index, line).toMatch(INDEX)
+      same(init, { timeoutMs: 60000, env: { GIT_INDEX_FILE: index } })
+      // Each snapshot has an index of its own, and writes the tree of the one it added to.
+      same(open.get(index), command === 'add -A' ? undefined : true)
+      open.set(index, command === 'add -A')
+    } else if (argv.includes('scripts.ub_gates.adapter')) {
+      same(init, { ...fromPlugin, timeoutMs: 600000 })
+      same(argv.slice(-7), ['--seconds', '540', ...GRANTS])
+    } else if (argv.includes('scripts.ub_gates.setup_tools')) {
+      same(plugin !== undefined && plugin !== '/work/project', true)
+      same(init, { ...fromPlugin, timeoutMs: 120000 })
+    } else same(init, { timeoutMs: 20000 })
+  }
+}
+
+const test = (name: string, body: ($: any, on: any) => Promise<void>) =>
+  kitTest(name, async ($: any, on: any) => {
+    calls.length = 0
+    await body($, on)
+    checkCalls()
+  })
 
 class World {
   files = new Map<string, { text: string; version: number }>()
@@ -120,7 +165,10 @@ function install(on: any, w: World) {
     return f ? { value: { kind: 'file', size: f.text.length, mtimeMs: 0, isLink: false, version: f.version } } : { deny: 'ENOENT' }
   })
   on('fs.copy', () => ({ value: undefined }))
-  on('process.run', async ($: any, e: any) => ({ value: await w.run(e.argv) }))
+  on('process.run', async ($: any, e: any) => {
+    calls.push([e.argv, e.init])
+    return { value: await w.run(e.argv) }
+  })
   on('classic.Stop', () => ({}))
   on('classic.SubagentStop', () => ({}))
   on('classic.SubagentStart', () => ({}))

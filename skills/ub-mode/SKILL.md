@@ -27,7 +27,7 @@ model) is refused.
 | Type | What it does |
 | --- | --- |
 | `/ub-mode enable` | Turns the automatic gates on for the git repository of this session. Running it again changes nothing, but clears a cached red result so the next stop reruns the gates. |
-| `/ub-mode enable /abs/tool/folder` | Same, with the tool folder to use for this project (one absolute path, no spaces). |
+| `/ub-mode enable /abs/tool/folder` | Same, with the tool folder to use for this project (one absolute path, no spaces). A later plain `enable`, or a `disable`, keeps this folder. |
 | `/ub-mode disable` | Turns it off. A stop that a gate run is holding is let go at once and that run's result is dropped. |
 | `/ub-mode status` (or `/ub-mode`) | Prints the mode, the tool folder and whether it is the proven one, the receipt for the current work tree, and any run in progress. |
 | `/ub-mode accept-removed <path>` | Accepts that one removed test file may go (path from the project root, spaces allowed). Everything else is still gated, and the next stop reruns the gates. Any other removed file needs no acceptance and is answered so. |
@@ -46,7 +46,8 @@ Anything else prints the usage line and changes nothing.
   - Python files changed: the gate runner (`scripts.ub_gates.adapter`, all
     three gates, mutation sweep included) runs on them. PASS writes a receipt
     and lets the stop through. FAIL or INCOMPLETE blocks the stop and hands the
-    reasons to the model, which must fix the code and stop again.
+    reasons to the model, which fixes what is wrong in the code or the tests and
+    stops again. When no code change can clear the block, it should tell you.
   - Python files removed: they are gated as well, even when nothing else
     changed. A removed test file blocks the stop until it is back or you type
     `/ub-mode accept-removed <path>`; a renamed one counts as removed under its
@@ -64,7 +65,9 @@ Anything else prints the usage line and changes nothing.
   folder, a runner crash, a run over 10 minutes, or a report whose exit code
   disagrees with its verdict blocks the stop and writes no receipt.
 - **A red tree that does not change** is not rerun: the stop is blocked with the
-  last result. After three blocks of the same agent on the same unchanged tree its
+  last result. A repair in something that git ignores or outside the project (the
+  `.venv`, the tool folder) leaves the tree as it is: type `/ub-mode enable` after
+  it. After three blocks of the same agent on the same unchanged tree its
   stop (not a task completion) is let through, marked NOT verified, with no
   receipt. Each agent has its own three. Three kinds of block are counted apart (a
   run that could not give a result, a removed test file, a red result), so one agent
@@ -80,12 +83,15 @@ Anything else prints the usage line and changes nothing.
   block, and then only the session log says so. Never counted, so blocked every time,
   up to the limit Claude Code sets itself: a gate run in progress, and a check that
   itself failed.
-- **A check before the gates that ran out of time** (60 seconds each) judges nothing.
+- **A check before the gates that ran out of time** (60 seconds each; 20 for the
+  comparison of the runner and lock files with the release) judges nothing.
   The block says so and asks for `sleep 100`, and the next stop after that pause runs
   the gates again on the same tree. It counts as a run that could not give a result.
   The check of the tool folder has the same limit, but its result is never kept: every
   stop repeats it at once. `/ub-mode status` then calls the folder "not
-  checked". Only these checks are tried again: a time limit of the project tests or
+  checked". The mod also stops the whole tool check after 2 minutes; the folder is then
+  called not proven, with the reason `the tool check could not run`. Only these checks are
+  tried again: a time limit of the project tests or
   of the mutation sweep is a kept result like any other. Its block asks the agent to
   tell you and not to weaken a test; `/ub-mode enable` lets the next stop try again.
 - **A helper of Claude Code or of another plugin** (a side question to the model, a
@@ -101,7 +107,13 @@ Anything else prints the usage line and changes nothing.
 - **`git commit` and `git push`** in a Bash call are refused while no receipt
   covers the current tree. A commit of a green tree keeps its receipt, so the
   push after it is allowed. A push is also refused while Python files differ
-  from HEAD, because the commits would not be the gated work tree.
+  from HEAD, because the commits would not be the gated work tree. A pass does
+  not wake the agent: a refused commit is made only when the agent runs it again.
+- **To fingerprint the work tree** the mod runs `git add -A` on a temporary index.
+  The real index is not touched, but git stores a copy of each untracked file that
+  it does not ignore in `.git/objects`, where it stays until git prunes it. This
+  also happens at `/ub-mode status` when the mode is OFF. Add large or secret files
+  to `.gitignore`.
 - **One run at a time per project**, across sessions. A stop that finds a run in
   progress is blocked and told to wait.
 - **The state folder is off limits to the model**: any tool call that names it
@@ -155,12 +167,30 @@ This is a hold for an agent that skips the gates, not a security boundary.
 It does not cover: the plugin or its mods turned off, a user interrupt (no stop
 fires, so no receipt is written), a commit or push from another terminal or
 through a tool other than Bash (the Monitor tool or an MCP server), or one made through
-a form the shell parser misses (a script file, `sh -c`, a subprocess). The
+a form the shell parser misses (a script file, `sh -c`, a subprocess, a prefix such as
+`timeout`, `if` or `while`, or a command after a comment or a here-document that holds a
+lone quote). The
 `git commit` and `git push` check reads the command text and is best effort. An
 edit and a commit chained in one command pass that check,
 but the next stop gates every file changed since the last receipt. A push
 chained into that same command (edit, commit and push) goes out before any
 stop, so it is not covered.
+
+More limits of this hold:
+
+- The push check looks at the checked-out work tree and `HEAD`, not at the refs that the
+  command pushes. `git push origin other-branch` or `git push --all` can send commits that
+  no gate has seen.
+- A branch switch counts as a change: every file that differs from the last receipt is
+  judged, and a test file that the new branch does not have counts as removed. Switch back,
+  or, if the file may be gone, type `/ub-mode accept-removed <path>`.
+- The commit and push check does not read a `cd` inside the command. It takes the project of
+  the current folder of the session, or of the `-C` folder. A `-C` folder written with `~`
+  or a shell variable is not expanded, so that command is not checked. A stop is judged by
+  the project of the folder that the stop event names.
+- When git no longer has the tree and the base commit of the last receipt (after a new
+  shallow clone at the same path, for example), the check cannot list what changed. Commit and push
+  stay refused. See Troubleshooting for the way out.
 
 The gate runner is a set of Python files in the plugin folder, read again at every run, and
 the check of the tool folder goes by the versions in its lock files.
@@ -178,18 +208,22 @@ start again (see above).
 You see the release as a line in the session log, and the main agent sees it on top of the
 report of such a subagent: NOT VERIFIED, no passed gate result covers its work. The
 same line is on the report of a subagent that failed or was stopped before its gates
-ran, when Claude Code delivers a result for it: a stopped subagent can come back with
-no text at all, and then there is nothing to put the line on. It is missing where Claude
-Code raises no report event (agents that a workflow script starts, teammates, remote
-agents, observers, runs with hooks off), for a subagent in a linked worktree where the
-mode is OFF, and when the main agent opens the transcript file of a subagent.
+ran, when Claude Code delivers a result for it. A result with no text at all has nothing to
+put the line on; a stopped subagent can come back like that. An empty text still gets the
+line. It is missing where Claude Code raises no report event (agents that a workflow script
+starts, teammates, remote agents, observers, runs with hooks off), for a subagent in a
+linked worktree where the mode is OFF, when the main agent opens the transcript file of a
+subagent, and for a subagent whose start check failed before the session had read the
+ub-mode state of its project, when no stop of it was checked.
 
 Another plugin can tell the main agent about a held subagent as well. One that reviews
 subagents was seen to quote its texts, some under a heading that says "it passed", which
 meant that review and not the gates. The mod cannot mark or remove such text. The next
 three prompts after a held stop or an unverified report carry a line of its own that names
-the subagent and says that nothing about it is verified; a passed stop ends that. Text that
-another plugin puts into the message of a stop hook comes with no such line of its own.
+the subagent and says that nothing about it is verified. A passed stop of that subagent ends
+that, not a passed stop of the main agent. A stop that was held because the gate check
+itself failed sets no such line; the report of the subagent does. Text that another plugin
+puts into the message of a stop hook comes with no such line of its own.
 
 A turn that returns structured output (a JSON schema) can end although the gates block
 it: the hooks docs of Claude Code say so. The release notes of 2.1.354 say the same of a
@@ -265,5 +299,17 @@ permissions mode, the Desktop app and IDE extensions.
   reload back). Make no commit or push while ub-mode or the plugin is off: nothing
   is checked then. Until the repair a stop is let through unverified after three
   such blocks; a task completion is not.
-- The seal key file is damaged: `/ub-mode enable` reports it with its path.
-  Remove that file from a terminal and type `/ub-mode enable` again.
+- The seal key file is damaged: `/ub-mode enable` answers only `the command failed`,
+  without the name of the file, and a stop that would write a receipt is blocked with
+  `the gate check itself failed`. The file is named `key` (see "Where the state lives").
+  Remove it from a terminal and type `/ub-mode enable` again.
+- "git could not list what changed since the last receipt or push", and `/ub-setup` does
+  not help: when git no longer has the tree and the base commit of the last receipt, delete
+  the file `receipt.json` from a terminal, in the state folder that `/ub-mode status`
+  prints. The next stop then judges only what git reports as changed and the commits that no
+  remote-tracking branch has.
+- `process snapshot failed` or `project inventory failed`, with `timed out after 60
+  seconds`: the runner gives `ps` and `git` 60 seconds each. The tests are not at fault.
+  Type `/ub-mode enable` when the machine is calmer.
+- "git could not fingerprint the work tree" or "git could not list the changed files" can
+  also mean that a git call of the mod took over 60 seconds. End the turn again.

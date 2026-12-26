@@ -31,7 +31,7 @@ def _project(tmp_path, monkeypatch):
 
 def _run(root, capsys, *argv):
     code = adapter.main(["--root", str(root), "--tools-root", str(root), "--changed-from-git",
-                         "--allow-project-python", "--allow-baseline", *argv])
+                         "--allow-project-python", "--allow-baseline", "--allow-collection", *argv])
     return code, json.loads(capsys.readouterr().out)
 
 

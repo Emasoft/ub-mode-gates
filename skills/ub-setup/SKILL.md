@@ -25,6 +25,9 @@ whose hashes are recorded in the plugin.
   on; any other platform is refused before anything is fetched.
 - `git`, `uv` (it fetches Python 3.13 itself) and network access to GitHub and
   the Python package index. The folder is about 40 MB.
+- `python3` is the one that the PATH gives in the project folder. When the PATH holds the
+  shims of a version manager such as mise, the project chooses the version. The setup was
+  tried with 3.9 and 3.13.
 
 ## Steps
 
@@ -57,6 +60,21 @@ current folder or on `PYTHONPATH` is not run.
    that the folder is wrong: run the same step again when the machine is less busy.
    The exit code is 1 from the check, also from the one that ends the build, and 2
    when the clone of a tool ran out of time.
+7. If a reason says that a tool folder is not a clean clone, tell the user to move
+   that folder away, then run step 2 again. An interrupted run can leave such a folder.
+8. If step 2 reports that `uv venv` failed while `envs/ub` exists, its Python is
+   probably gone: tell the user to move `envs/ub` away, then run step 2 again.
+
+## When ub-mode uses another folder
+
+The two commands above build the default folder, `${CLAUDE_PLUGIN_DATA}/tools`.
+ub-mode can use another one: the folder given to `/ub-mode enable`, else the one in
+`UB_GATES_TOOLS`. A block that says `the tool folder ... is not the proven one`
+names the folder in use, and so does `/ub-mode status`, which only the user can
+type. When it is not the default folder, building the default folder changes
+nothing: ask the user to type `/ub-mode enable <absolute path of the default
+folder>` (one path, no spaces). A plain `/ub-mode enable` keeps the folder given
+before.
 
 ## What it never does
 
